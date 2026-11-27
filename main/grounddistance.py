@@ -374,6 +374,7 @@ def delete_stats():
     try:
         if os.path.exists(saved_statistics):
             os.remove(saved_statistics)
+            _fsync_directory(saved_statistics)  # make deletion persistent before power may be cut
             rlog.debug("Grounddistance: Statistics deleted")
         else:
             rlog.debug(f"Grounddistance: Statistics file {saved_statistics} does not exist")
@@ -383,15 +384,41 @@ def delete_stats():
         rlog.debug(f"Grounddistance: Error {e} deleting {saved_statistics}")
 
 
+def _fsync_directory(path):
+    # make a newly created directory entry persistent (needed after file creation on ext4)
+    try:
+        dir_fd = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)
+    except OSError:
+        return      # not supported (e.g. Windows), nothing to do
+    try:
+        os.fsync(dir_fd)
+    except OSError:
+        pass
+    finally:
+        os.close(dir_fd)
+
+
 def write_stats():
+    # The system is usually switched off by cutting power, not by a shutdown. So every record is
+    # written as one complete line and forced to the sd card with fsync. If the last write was
+    # interrupted by a power cut (incomplete line or zero-filled tail), a newline is inserted first,
+    # so that the new record starts on its own line and read_stats() can skip the damaged one.
     try:
         ser = _to_serializable(calculate_output_values())
         outstr = json.dumps(ser)
-        with open(saved_statistics, 'at') as out:
-            rlog.debug("Grounddistance: Writing statistics " + outstr)
-            out.write(outstr + '\n')  # Add newline after each JSON object
-            out.flush()  # Ensure data is written to disk immediately
-            # File is automatically closed when exiting the with block
+        rlog.debug("Grounddistance: Writing statistics " + outstr)
+        data = (outstr + '\n').encode('utf-8')
+        new_file = not os.path.exists(saved_statistics)
+        with open(saved_statistics, 'ab+') as out:
+            if out.tell() > 0:
+                out.seek(-1, os.SEEK_END)
+                if out.read(1) != b'\n':
+                    data = b'\n' + data     # terminate damaged last line
+            out.write(data)   # in append mode, writes always go to the end of the file
+            out.flush()
+            os.fsync(out.fileno())  # ensure data is on the sd card before power may be cut
+        if new_file:
+            _fsync_directory(saved_statistics)
         rlog.debug(f"Grounddistance: Statistics successfully written to {saved_statistics}")
     except (OSError, IOError, ValueError) as e:
         rlog.debug("Grounddistance: Error " + str(e) + " writing " + saved_statistics)
@@ -406,23 +433,33 @@ def read_stats(stats_file=None):   # returns a list of all written stats
         if stats_file is None:
             return []    # groundsensor not initialized, return empty
     try:
-        with open(stats_file, 'rt') as f:
-            # Read and parse each line as a separate JSON object
+        # errors='replace': bytes damaged by a power cut must not raise UnicodeDecodeError
+        with open(stats_file, 'rt', encoding='utf-8', errors='replace') as f:
+            # Read and parse each line as a separate JSON object.
+            # A line damaged by a power cut is skipped, all other records are kept.
             stats = []
-            for line in f:
-                line = line.strip()
-                if line:  # Skip empty lines
-                    raw = json.loads(line)
-                    indict = _from_serializable(raw)
-                    rlog.debug("Grounddistance: Read statistics " + indict.__str__())
-                    stats.append(indict)
-            rlog.debug(f"Grounddistance: Read {len(stats)} statistics records")
+            skipped = 0
+            for line_number, line in enumerate(f, 1):
+                line = line.strip().strip('\x00')   # power cut can leave zero-filled blocks
+                if not line:  # Skip empty lines
+                    continue
+                try:
+                    indict = _from_serializable(json.loads(line))
+                except (ValueError, TypeError) as e:   # JSONDecodeError is a ValueError, as is a bad datetime
+                    skipped += 1
+                    rlog.debug(f"Grounddistance: Skipping damaged statistics line {line_number} "
+                               f"in {stats_file}: {str(e)}")
+                    continue
+                if not isinstance(indict, dict):
+                    skipped += 1
+                    rlog.debug(f"Grounddistance: Skipping invalid statistics line {line_number} in {stats_file}")
+                    continue
+                rlog.debug("Grounddistance: Read statistics " + indict.__str__())
+                stats.append(indict)
+            rlog.debug(f"Grounddistance: Read {len(stats)} statistics records, skipped {skipped} damaged lines")
             return stats
     except FileNotFoundError:
         rlog.debug(f"Grounddistance: Statistics file {stats_file} not found")
-        return []
-    except json.JSONDecodeError as e:
-        rlog.debug(f"Grounddistance: Error decoding JSON from {stats_file}: {str(e)}")
         return []
     except (OSError, IOError) as e:
         rlog.debug(f"Grounddistance: Error reading {stats_file}: {str(e)}")

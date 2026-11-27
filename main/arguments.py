@@ -33,7 +33,26 @@
 
 # radar command line arguments
 
+import argparse
+import math
 from pathlib import Path
+
+
+GROUND_DISTANCE_MIN_CM = 0.0
+GROUND_DISTANCE_MAX_CM = 500.0
+
+
+def ground_distance_cm(value):
+    # argparse type for ground distances: finite float within [GROUND_DISTANCE_MIN_CM, GROUND_DISTANCE_MAX_CM]
+    try:
+        distance = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid ground distance '{value}', must be a number in cm")
+    if not math.isfinite(distance) or not GROUND_DISTANCE_MIN_CM <= distance <= GROUND_DISTANCE_MAX_CM:
+        raise argparse.ArgumentTypeError(
+            f"ground distance {value} cm out of range, allowed: "
+            f"{GROUND_DISTANCE_MIN_CM:g}-{GROUND_DISTANCE_MAX_CM:g} cm")
+    return distance
 
 
 CONFIG_DIR = "config"
@@ -82,9 +101,9 @@ def add(ap):
                     action="store_true", default=False)
     ap.add_argument("-gd", "--grounddistance", required=False, help="Activate ground distance sensor",
                     action="store_true", default=False)
-    ap.add_argument("-fb", "--fallback_distance", type=float, required=False,
+    ap.add_argument("-fb", "--fallback_distance", type=ground_distance_cm, required=False,
                     help="Fallback ground distance in cm if startup sensor reading is invalid", default=None)
-    ap.add_argument("-fd", "--fixeddistance", type=float, required=False,
+    ap.add_argument("-fd", "--fixeddistance", type=ground_distance_cm, required=False,
                     help="Fixed ground distance in cm, instead of measuring at startup", default=None)
     ap.add_argument("-gb", "--groundbeep", required=False, help="Indicate ground distance via sound",
                     action="store_true", default=False)

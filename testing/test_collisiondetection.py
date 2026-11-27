@@ -48,8 +48,8 @@ from globals import rlog, AIRCRAFT_DEBUG
 
 # Set logging to AIRCRAFT_DEBUG mode
 rlog.setLevel(AIRCRAFT_DEBUG)
-# Import the actual collisiondetection module
-import collisiondetection
+# Import the actual collision detection module (main/collisiondetect.py)
+import collisiondetect as collisiondetection
 calc_tcas_state = collisiondetection.calc_tcas_state
 
 situation = {}
@@ -160,7 +160,7 @@ def file_based_test(filename):
                 'Lng': traffic_lng,
                 'Track': traffic_track,
                 'Speed': traffic_speed_kts,  # horizontal speed in ft/min
-                'VSpeed': traffic_vspeed_ftmin  # vertical speed in kts
+                'Vvel': traffic_vspeed_ftmin  # vertical speed in ft/min
             }
 
             print(f"Traffic: Lat={traffic_lat:.6f}, Lng={traffic_lng:.6f}, Alt={traffic_alt:.0f}ft, Track={traffic_track:.0f}°, HSpeed={traffic_speed_kts:.0f}kts, VSpeed={traffic_vspeed_ftmin:.0f}ft/min")
@@ -175,7 +175,7 @@ def file_based_test(filename):
             continue
 
         # Execute TCAS calculation
-        actual_result = calc_tcas_state(traffic, situation)
+        actual_result = calc_tcas_state(traffic, situation, distance)
         print(f"Actual:   {actual_result}")
         # Check if result matches expectation
         if actual_result == expected_result:
