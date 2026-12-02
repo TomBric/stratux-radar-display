@@ -65,6 +65,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 import collisiondetect
 import dispatcher
+import airsimulation
 
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1049,6 +1050,9 @@ async def coroutines():
                 asyncio.create_task(listen_forever(url_radar_ws, "TrafficHandler", new_traffic), name="TrafficHandler"),
                 asyncio.create_task(listen_forever(url_situation_ws, "SituationHandler", new_situation), name="SituationHandler"),
             ])
+        if aircraft_simulation is not None:
+            tasks.append(asyncio.create_task(
+                airsimulation.sim_handler(aircraft_simulation, new_traffic, new_situation), name="AirSimHandler"))
         dis_cutoff = asyncio.create_task(display_and_cutoff(), name="DisplayHandler")
         sensor_reader = asyncio.create_task(cowarner.read_sensors(), name="SensorReader")
         ground_sensor_reader = asyncio.create_task(grounddistance.read_ground_sensor(), name="GroundDistanceReader")
