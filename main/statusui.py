@@ -95,12 +95,9 @@ def read_config(config_file):
     if not isinstance(config, dict):
         rlog.error("StatusUI: Configuration in %s is not a JSON object", config_file)
         return None
-    if REMOVED_CONFIG_KEYS.intersection(config):
-        config = {key: value for key, value in config.items() if key not in REMOVED_CONFIG_KEYS}
-        try:
-            save_config_file(config_file, config)
-        except (OSError, ValueError, TypeError) as e:
-            rlog.error("StatusUI: Could not remove obsolete settings from %s: %s", config_file, e)
+    # obsolete settings (e.g. stratux_ip, sound_volume) are ignored, start options are used instead.
+    # The file is not rewritten here, the keys are dropped the next time write_config saves it.
+    config = {key: value for key, value in config.items() if key not in REMOVED_CONFIG_KEYS}
     rlog.debug("StatusUI: Configuration read from " + config_file + ": " +
                json.dumps(config, sort_keys=True, indent=4, default=default))
     return config

@@ -79,6 +79,7 @@ su pi -c "ln -f -s /home/pi/.config/systemd/user/autostart-radar.service /home/p
 
 if [ "$UART" = true ]; then
   # modify config.txt to enable UART5 for GroundSensor if running on a pi4, so TX is on PIN #33 on pi4, see wiki
+  BOOT_CONFIG=/boot/firmware/config.txt
   [ -f "$BOOT_CONFIG" ] || BOOT_CONFIG=/boot/config.txt
   [ -f "$BOOT_CONFIG" ] || { echo "Could not find config.txt under /boot/firmware or /boot" >&2; exit 1; }
   if ! grep -Fxq '# stratux-radar UART5 overlay' "$BOOT_CONFIG"; then

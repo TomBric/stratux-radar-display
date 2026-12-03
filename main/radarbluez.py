@@ -31,6 +31,7 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+import os
 import re
 import subprocess
 import alsaaudio
@@ -141,11 +142,14 @@ def sound_init(config, bluetooth, mixer_name):
         sound_thread = threading.Thread(target=audio_speaker, args=(sound_queue,))  # external thread that speaks
         sound_thread.start()
         if not global_config.get('nostratux', False):
-            welcome_message = "Stratux Radar connected"
-        else:
+            welcome_message = "Radar connected"
+        elif global_config.get('grounddistance', False):
             welcome_message = "Groundsensor ready"  # only ground sensor working without stratux
-        welcome_sound = prepare_sounds_string(welcome_message)  # prepare sound for welcome message, so that it is cached
-        speak_sound(welcome_sound, welcome_message)
+        else:
+            welcome_message = None   # standalone without ground sensor: nothing to announce
+        if welcome_message is not None:
+            welcome_sound = prepare_sounds_string(welcome_message)  # prepare sound for welcome message, so that it is cached
+            speak_sound(welcome_sound, welcome_message)
         radar_sound_on_sound = prepare_sounds_string("Radar sound on")
         radar_sound_off_sound = prepare_sounds_string("Radar sound off")
     rlog.debug(f"SoundInit: Bluetooth active: {bluetooth_active} ExtSound active: {extsound_active} "
@@ -218,11 +222,41 @@ def tts_cached_file(text):   # returns the path of a wave file for text, generat
     if wav.exists() and wav.stat().st_size > 0:
         rlog.debug(f"Radarbluez: Using cached sound file for '{text}': {wav}")
         return wav
-    pico_result = subprocess.run(["pico2wave", "-w", str(wav), text])  # generate wave
-    if pico_result.returncode == 0:
-        rlog.debug(f"Radarbluez: Generated sound file for '{text}': {wav}")
-        return wav
-    wav.unlink(missing_ok=True)
+    # write to a temporary file first and move it into place atomically, so that a power cut
+    # during generation never leaves a truncated file under the final cache name
+    tmp = cache_dir / f".radar_{key}.{os.getpid()}.tmp.wav"   # pico2wave requires a .wav suffix
+    try:
+        pico_result = subprocess.run(["pico2wave", "-w", str(tmp), text])  # generate wave
+        if pico_result.returncode == 0 and tmp.exists() and tmp.stat().st_size > 0:
+            with open(tmp, 'r+b') as f:
+                os.fsync(f.fileno())
+            os.replace(tmp, wav)
+            try:   # make the rename itself durable
+                dir_fd = os.open(cache_dir, os.O_RDONLY)
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
+            except OSError:
+                pass
+            rlog.debug(f"Radarbluez: Generated sound file for '{text}': {wav}")
+            return wav
+    except OSError as error:
+        rlog.debug(f"Radarbluez: Error generating sound file for '{text}': {error}")
+    tmp.unlink(missing_ok=True)
+    return None
+
+
+def load_cached_sound(text):   # returns a pygame Sound for text, regenerates the cached file once if it is corrupt
+    for attempt in range(2):
+        wav = tts_cached_file(text)
+        if wav is None:
+            return None
+        try:
+            return pygame.mixer.Sound(str(wav))
+        except pygame.error as error:
+            rlog.debug(f"Radarbluez: Cached sound file for '{text}' unusable ({error}), regenerating.")
+            wav.unlink(missing_ok=True)
     return None
 
 
@@ -230,9 +264,9 @@ def prepare_sounds_tuple(int_tuple):  # done during init without parallel corout
     out = []
     if bluetooth_active or extsound_active:
         for i in int_tuple:
-            wav = tts_cached_file(str(i))
-            if wav is not None:
-                out.append(pygame.mixer.Sound(str(wav)))
+            sound = load_cached_sound(str(i))
+            if sound is not None:
+                out.append(sound)
             else:
                 rlog.debug(f"Radarbluez: Error creating sound for tuple element '{i}'.")
     return out
@@ -240,9 +274,9 @@ def prepare_sounds_tuple(int_tuple):  # done during init without parallel corout
 
 def prepare_sounds_string(tospeak):   # done during init without parallel coroutines
     if bluetooth_active or extsound_active:
-        wav = tts_cached_file(tospeak)
-        if wav is not None:
-            return pygame.mixer.Sound(str(wav))
+        sound = load_cached_sound(tospeak)
+        if sound is not None:
+            return sound
         rlog.debug("Radarbluez: Error creating sound string.")
     return None
 

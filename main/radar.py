@@ -1234,7 +1234,9 @@ if __name__ == "__main__":
     global_config['sound_volume'] = args['extsound']  # 0 if not enabled
     if global_config['sound_volume'] < 0 or global_config['sound_volume'] > 100:
         global_config['sound_volume'] = 50  # set to a medium value if strange number used
-    global_config['nostratux'] = no_stratux  # set to True if no stratux connection is used, used for welcome screen
+    # used for welcome message only: True in real standalone mode, BLE counts as a radar connection
+    global_config['nostratux'] = args['nostratux'] and args['ble'] is None
+    global_config['grounddistance'] = grounddistance_activated   # used for welcome message only
     aircraft_simulation = args['aircraftsim']  # set to None if parameter is not set
     ble_address = args['ble']
 

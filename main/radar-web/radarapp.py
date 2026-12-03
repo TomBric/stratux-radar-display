@@ -46,7 +46,6 @@ import globals
 import subprocess
 import ipaddress
 import asyncio
-import math
 import re
 import shlex
 from werkzeug.utils import secure_filename
@@ -236,9 +235,11 @@ class RadarForm(FlaskForm):
                                       choices=[('measure', 'Measure distance at boot with fallback distance'),
                                                ('fixed', 'Fixed distance')], default='measure')
     fallback_ground_distance = FloatField('Fallback ground distance [cm]', default=50.0,
-                                          render_kw={'min': 0, 'max': 500, 'step': 'any'})
+                                          render_kw={'min': arguments.GROUND_DISTANCE_MIN_CM,
+                                                     'max': arguments.GROUND_DISTANCE_MAX_CM, 'step': 'any'})
     fixed_ground_distance = FloatField('Fixed ground distance [cm]', default=50.0,
-                                       render_kw={'min': 0, 'max': 500, 'step': 'any'})
+                                       render_kw={'min': arguments.GROUND_DISTANCE_MIN_CM,
+                                                  'max': arguments.GROUND_DISTANCE_MAX_CM, 'step': 'any'})
     groundbeep = SwitchField('Indicate ground distance via sound', default=False)
     countdown = SwitchField('Indicate ground distance via countdown screen', default=False)
     gearindicate = SwitchField('Speak gear warning (GPIO19)', default=False)
@@ -292,8 +293,12 @@ class RadarForm(FlaskForm):
 
     @staticmethod
     def validate_ground_distance(field):
-        if field.data is None or not math.isfinite(field.data) or not 0 <= field.data <= 500:
-            raise ValidationError('Enter a ground distance between 0 and 500 cm.')
+        if field.data is None:
+            raise ValidationError('Enter a ground distance in cm.')
+        try:   # same validation as radar.py uses for -fd/-fb, so the form never saves a value radar.py rejects
+            arguments.ground_distance_cm(field.data)
+        except argparse.ArgumentTypeError as error:
+            raise ValidationError(str(error))
 
 
 def cards_and_mixers():  # returns a list of (cardname, mixer) tuples, called from radar_app
@@ -525,23 +530,17 @@ def build_mode_string(radarform):
     return res
 
 def preserved_radar_options(options):
+    # options not managed by the web form are kept. They are re-serialized from the parsed values,
+    # so that every form argparse accepts (abbreviations, attached values like -y50) is handled.
     parser = argparse.ArgumentParser(exit_on_error=False)
     arguments.add(parser)
-    tokens = shlex.split(options)
-    parser.parse_args(tokens)
-    unmanaged = {'simulation', 'cosimulation', 'buttonapi', 'aircraftsim'}
+    args = parser.parse_args(shlex.split(options))
     result = []
-    i = 0
-    while i < len(tokens):
-        option = tokens[i].split('=', 1)[0]
-        action = parser._option_string_actions.get(option)
-        if action is None:
-            raise ValueError(f'Unsupported radar argument: {tokens[i]}')
-        takes_value = action.nargs != 0 and '=' not in tokens[i]
-        end = i + 1 + int(takes_value)
-        if action.dest in unmanaged:
-            result.extend(tokens[i:end])
-        i = end
+    for flag, dest in (('-api', 'buttonapi'), ('-sim', 'simulation'), ('-cosim', 'cosimulation')):
+        if getattr(args, dest):
+            result.append(flag)
+    if args.aircraftsim is not None:
+        result.extend(['-airsim', args.aircraftsim])
     return shlex.join(result)
 
 
