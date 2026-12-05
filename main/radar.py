@@ -43,6 +43,7 @@ import time
 
 import arguments
 import radarbluez
+import radarbuttons
 import radarui
 import timerui
 import shutdownui
@@ -170,6 +171,8 @@ bt_devices = 0
 bluetooth = False  # True if bluetooth is enabled by parameter -b
 optical_alive = -1
 co_indication = False  # True if indication via GPIO Pin 16 is on for co
+resol_adv_indication = False  # True if RA traffic is indicated via GPIO5 pulled low (option -ra)
+traffic_adv_indication = False  # True if TA traffic is indicated via GPIO6 pulled low (option -ta)
 gear_indication = False  # True if indication via GPIO Pin 19 is on for reading gear status (pull down if gear is down)
 groundbeep = False  # True if indication of ground distance via audio
 countdown = False # True if ground distance with countdown screen is shown
@@ -418,6 +421,13 @@ def check_clear_of_traffic():   # check if there is still a RA or TA situation i
     return True
 
 
+def update_collision_indication():   # set gpio outputs for RA/TA as long as any aircraft is in this prio
+    if not (resol_adv_indication or traffic_adv_indication):
+        return
+    prios = {ac.get('prio') for ac in all_ac.values()}
+    radarbuttons.collision_indication(1 in prios, 2 in prios)
+
+
 def collision_detection(ac, traffic, mode_s=False):
     if args['advanced_collision_detection']:
         advanced_collision_detection(ac, traffic, mode_s)
@@ -580,6 +590,7 @@ def new_traffic(json_str):
                 ac['x'] = -1
                 ac['y'] = -1
             collision_detection(ac, traffic, False)
+            update_collision_indication()
         elif traffic.get('Last_source') == SOURCE_1090:   # only modes traffic comes with an estimated distance
             rlog.log(AIRCRAFT_DEBUG, f"RADAR: No position traffic {traffic['Icao_addr']:X} from source {source} "
                                      f"in {distcirc:.1f} nm")
@@ -588,6 +599,7 @@ def new_traffic(json_str):
                 last_arcposition = display_control.next_arcposition(last_arcposition)  # display specific
                 ac['arcposition'] = last_arcposition
             collision_detection(ac, traffic, True)
+            update_collision_indication()
     except json.JSONDecodeError:
         rlog.debug(f"JSONDecodeError decoding traffic payload: {json_str}")
     except KeyError:  # to be safe in case keys are changed in Stratux
@@ -1022,6 +1034,7 @@ async def display_and_cutoff():
                     aircraft_changed = True
             for i in to_delete:
                 del all_ac[i]
+            update_collision_indication()   # release indication if RA/TA traffic was removed
 
             # watchdog
             if situation['last_update'] + WATCHDOG_TIMER < time.time():
@@ -1108,6 +1121,8 @@ def initialize_sensors_and_simulation():
                         groundbeep, countdown, gear_indication, situation, simulation_mode,
                         grounddistance_fallback_cm, grounddistance_fixed_cm)
     simulation.init(simulation_mode)
+    if resol_adv_indication or traffic_adv_indication:
+        radarbuttons.init_collision_indicator(resol_adv_indication, traffic_adv_indication)
 
 
 def main():
@@ -1153,6 +1168,7 @@ def quit_gracefully(*argus):
         pass
     radarbluez.sound_terminate()
     cowarner.shutdown()  # release GPIO
+    radarbuttons.release_collision_indicator()  # release RA/TA GPIOs
 
 
 def radar_excepthook(exc_type, exc_value, exc_traceback):
@@ -1221,6 +1237,8 @@ if __name__ == "__main__":
     groundbeep = args['groundbeep']
     countdown = args['countdown']
     gear_indication = args['gearindicate']
+    resol_adv_indication = args['resoladv']
+    traffic_adv_indication = args['trafficadv']
     simulation_mode = args['simulation']
     co_simulation_mode = args['cosimulation']
     button_api_active = args['buttonapi']

@@ -111,6 +111,12 @@ def add(ap):
                     action="store_true", default=False)
     ap.add_argument("-gi", "--gearindicate", required=False, help="Indicate gear warning",
                     action="store_true", default=False)
+    ap.add_argument("-ra", "--resoladv", required=False,
+                    help="Indicate resolution advisory (RA) traffic by pulling GPIO5 low",
+                    action="store_true", default=False)
+    ap.add_argument("-ta", "--trafficadv", required=False,
+                    help="Indicate traffic advisory (TA) traffic by pulling GPIO6 low",
+                    action="store_true", default=False)
     ap.add_argument("-acd", "--advanced_collision_detection", required=False, help="Use advanced collision detection algorithms",
                     action="store_true", default=False)
     ap.add_argument("-sim", "--simulation", required=False, help="Simulation mode for testing",

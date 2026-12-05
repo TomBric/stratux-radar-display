@@ -32,10 +32,13 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 from globals import rlog
-from gpiozero import Button
+from gpiozero import Button, DigitalOutputDevice
 
 btn = None   # will be set in init
 gear_down_btn = None   # will be set ini int
+ra_indicator = None   # output for resolution advisory indication (option -ra), set in init_collision_indicator
+ta_indicator = None   # output for traffic advisory indication (option -ta), set in init_collision_indicator
+co_indicator = None   # output for co warning indication (option -ci), set in init_co_indicator
 
 # global constants
 HOLD_TIME = 0.8 # time to trigger the hold activity if one button is pressed longer
@@ -45,6 +48,18 @@ LEFT = 26
 MIDDLE = 20
 RIGHT = 21
 GEAR_DOWN = 19
+CO_INDICATION = 16   # GPIO16, physical pin #36 (ground #34), HIGH on co alarm, LOW otherwise
+# collision indication outputs, active low (pulled to GND while RA/TA traffic is present, released otherwise)
+# GPIO16 (co indication, -ci) and GPIO13 (UART5 RX of ground sensor on pi4) are already in use, so 5 and 6 are used
+RESOL_ADV = 5     # GPIO5, physical pin #29, low while at least one aircraft is in RA (prio 1)
+TRAFFIC_ADV = 6   # GPIO6, physical pin #31, low while at least one aircraft is in TA (prio 2)
+# all GPIOs (BCM) already used by the radar, to make sure that collision indication does not conflict
+USED_GPIOS = {LEFT, MIDDLE, RIGHT, GEAR_DOWN,
+              CO_INDICATION,           # co warning indication (cowarner.py)
+              0, 1, 2, 3,              # I2C bus 0 and 1 (co sensor)
+              7, 8, 9, 10, 11,         # SPI (displays)
+              17, 18, 23, 24, 25,      # epaper RST, PWR, RST alternative, BUSY, DC
+              12, 13, 14, 15}          # UART5 (ground sensor on pi4) and UART0
 
 button_api_active = False
 last_api_input = 0, 0
@@ -217,8 +232,102 @@ def release_gear_indicator():
         rlog.debug("Radarbuttons: Gear down indicator released.")
 
 
+class GpioIndicator:
+    # indication output, starts inactive
+    # active_high=False: pin is pulled to LOW while indication is active, HIGH otherwise (RA, TA)
+    # active_high=True: pin is HIGH while indication is active, LOW otherwise (CO)
+    def __init__(self, gpio_number, name, active_high=False):
+        self.gpio = gpio_number
+        self.name = name
+        self.out = DigitalOutputDevice(gpio_number, active_high=active_high, initial_value=False)
+
+    def set(self, active):
+        if active != self.out.is_active:
+            if active:
+                self.out.on()
+            else:
+                self.out.off()
+            level = 'HIGH' if active == self.out.active_high else 'LOW'
+            rlog.debug(f"Radarbuttons: {self.name} indication on GPIO{self.gpio} "
+                       f"{'active' if active else 'released'} ({level})")
+
+    def close(self):
+        self.out.off()
+        self.out.close()
+
+
+def init_collision_indicator(resol_adv, traffic_adv):
+    # initialize gpio outputs for RA (option -ra) and TA (option -ta) indication, returns True if all requested are ok
+    global ra_indicator, ta_indicator
+
+    ok = True
+    for requested, gpio, name in ((resol_adv, RESOL_ADV, 'RA'), (traffic_adv, TRAFFIC_ADV, 'TA')):
+        if not requested:
+            continue
+        try:
+            indicator = GpioIndicator(gpio, name)
+        except Exception as e:
+            rlog.debug(f"Radarbuttons ERROR: GPIO-Pin {gpio} for {name} indication busy! Please clarify! ({e})")
+            ok = False
+            continue
+        if name == 'RA':
+            ra_indicator = indicator
+        else:
+            ta_indicator = indicator
+        rlog.debug(f"Radarbuttons: {name} indicator on GPIO{gpio} initialized.")
+    return ok
+
+
+def collision_indication(ra_active, ta_active):
+    # set outputs according to collision state: active (LOW) as long as aircraft with prio RA/TA exist
+    if ra_indicator is not None:
+        ra_indicator.set(ra_active)
+    if ta_indicator is not None:
+        ta_indicator.set(ta_active)
+
+
+def release_collision_indicator():
+    global ra_indicator, ta_indicator
+
+    for indicator in (ra_indicator, ta_indicator):
+        if indicator is not None:
+            indicator.close()
+    ra_indicator = None
+    ta_indicator = None
+
+
+def init_co_indicator():
+    # initialize gpio output for co warning indication (option -ci), returns True if ok
+    global co_indicator
+
+    try:
+        co_indicator = GpioIndicator(CO_INDICATION, 'CO', active_high=True)
+    except Exception as e:
+        rlog.debug(f"Radarbuttons ERROR: GPIO-Pin {CO_INDICATION} for CO indication busy! Please clarify! ({e})")
+        return False
+    rlog.debug(f"Radarbuttons: CO indicator on GPIO{CO_INDICATION} initialized.")
+    return True
+
+
+def co_indication(active):
+    # set CO output: HIGH as long as co alarm is present
+    if co_indicator is not None:
+        co_indicator.set(active)
+
+
+def release_co_indicator():
+    global co_indicator
+
+    if co_indicator is not None:
+        co_indicator.close()
+        co_indicator = None
+        rlog.debug("Radarbuttons: CO indicator released.")
+
+
 def explicit_release_on_exit():
     # release all acquired gpios
+    release_collision_indicator()
+    release_co_indicator()
     if btn is None:
         return
     for but in btn:

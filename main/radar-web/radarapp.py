@@ -223,6 +223,8 @@ class RadarForm(FlaskForm):
     coi2c0 = SwitchField('Use I2C bus 0 for CO sensor (GPIO 0 and GPIO 1)', default = False)
     no_flighttime = SwitchField('Suppress detection and display of flighttime', default=False)
     advanced_collision_detection = SwitchField('Advanced collision detection', default=False)
+    resoladv = SwitchField('Indicate RA traffic on GPIO5 (low active)', default=False)
+    trafficadv = SwitchField('Indicate TA traffic on GPIO6 (low active)', default=False)
     autorefresh = RadioField('E-paper display autorefresh cycle',
                             choices=[('0', 'no automatic refresh (recommended)'), ('300', 'after 5 mins'),
                                      ('600', 'after 10 mins'),
@@ -484,6 +486,8 @@ def read_arguments(rf):
     rf.coi2c0.data = args['coi2c0']
     rf.no_flighttime.data = args['noflighttime']
     rf.advanced_collision_detection.data = args['advanced_collision_detection']
+    rf.resoladv.data = args['resoladv']
+    rf.trafficadv.data = args['trafficadv']
     rf.checklist_filename.data = args['checklist']
     if args['refresh'] is not None:
         rf.autorefresh.data = str(args['refresh'])
@@ -625,6 +629,10 @@ def build_option_string(rf):
         out += ' -nf'
     if rf.advanced_collision_detection.data is True:
         out += ' -acd'
+    if rf.resoladv.data is True:
+        out += ' -ra'
+    if rf.trafficadv.data is True:
+        out += ' -ta'
     if rf.checklist.data is True and len(rf.checklist_filename.data) > 0:
         out += f' -chl {secure_filename(rf.checklist_filename.data)}'
     if rf.autorefresh.data != '0':
