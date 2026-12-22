@@ -40,7 +40,6 @@ from asyncio import CancelledError
 
 import math
 import time
-import threading
 
 import arguments
 import radarbluez
@@ -97,7 +96,6 @@ MINIMAL_WAIT_TIME = 0.01  # give other coroutines some time to do their jobs
 BLUEZ_CHECK_TIME = 3.0
 WATCHDOG_TIMER = 3.0  # time after "no connection" is assumed, if no new situation is received
 LOOP_LAG_THRESHOLD = 1.0  # event loop blocked longer than this (secs): log it and give the watchdog one grace pass
-LOOP_HEARTBEAT_TIME = 0.25  # secs between heartbeats of the event loop, checked by the loop monitor thread
 WATCHDOG_MAX_TIMER = 10.0  # "no connection" is assumed after this time even if the event loop keeps lagging
 CHECK_CONNECTION_TIMEOUT = 5.0
 SPEED_ARROW_TIME = 60  # time in seconds for the line that displays the speed
@@ -913,31 +911,6 @@ def refresh_display(manual = False):
                 rlog.debug("Display driver - Auto Refreshing")
 
 
-loop_heartbeat = time.monotonic()   # updated by loop_heartbeat_task, checked by loop_monitor thread
-
-
-async def loop_heartbeat_task():   # shows the loop_monitor thread that the event loop is running
-    global loop_heartbeat
-    while True:
-        loop_heartbeat = time.monotonic()
-        await asyncio.sleep(LOOP_HEARTBEAT_TIME)
-
-
-def loop_monitor(loop_thread_id):   # separate thread: logs the stack of the event loop thread while it is blocked
-    reported = False
-    while True:
-        time.sleep(LOOP_HEARTBEAT_TIME)
-        blocked = time.monotonic() - loop_heartbeat
-        if blocked > LOOP_LAG_THRESHOLD:
-            if not reported:   # one stack per stall, taken while the blocking call is still running
-                reported = True
-                frame = sys._current_frames().get(loop_thread_id)
-                stack = ''.join(traceback.format_stack(frame)) if frame is not None else 'not available'
-                rlog.debug(f"LOOP MONITOR: event loop blocked for {blocked:.1f} seconds, currently executing:\n{stack}")
-        else:
-            reported = False
-
-
 async def display_and_cutoff():
     global aircraft_changed
 
@@ -1126,10 +1099,7 @@ async def coroutines():
         sensor_reader = asyncio.create_task(cowarner.read_sensors(), name="SensorReader")
         ground_sensor_reader = asyncio.create_task(grounddistance.read_ground_sensor(), name="GroundDistanceReader")
         u_interface = asyncio.create_task(user_interface(), name="UserInterface")
-        heartbeat = asyncio.create_task(loop_heartbeat_task(), name="LoopHeartbeat")
-        threading.Thread(target=loop_monitor, args=(threading.get_ident(),), name="LoopMonitor",
-                         daemon=True).start()   # daemon: ends with the process, no cleanup needed
-        tasks.extend([dis_cutoff, u_interface, sensor_reader, ground_sensor_reader, heartbeat])
+        tasks.extend([dis_cutoff, u_interface, sensor_reader, ground_sensor_reader])
         await asyncio.gather(*tasks)
         # With python 3.11 a TaskGroup could be used to ensure theat coroutine exceptions are propagated to main task
     except asyncio.CancelledError:
