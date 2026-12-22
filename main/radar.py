@@ -647,7 +647,7 @@ def new_situation(json_str):
     rlog.log(SITUATION_DEBUG, "New Situation" + json_str)
     sit = json.loads(json_str)
     try:
-        situation['last_update'] = time.time()
+        situation['last_update'] = time.monotonic()  # monotonic: not affected by setting system time from GPS
         if not situation['connected']:
             situation['connected'] = True
             situation['was_changed'] = True
@@ -1034,7 +1034,7 @@ async def display_and_cutoff():
             update_collision_indication()   # release indication if RA/TA traffic was removed
 
             # watchdog
-            if situation['last_update'] + WATCHDOG_TIMER < time.time():
+            if situation['last_update'] + WATCHDOG_TIMER < time.monotonic():
                 if situation['connected']:
                     situation['connected'] = False
                     situation['was_changed'] = True
