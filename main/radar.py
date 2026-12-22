@@ -434,7 +434,9 @@ def update_collision_indication():   # set gpio outputs for RA/TA as long as any
 
 
 def collision_detection(ac, traffic, mode_s=False):
-    if args['advanced_collision_detection']:
+    # mode-s advanced detection needs the kalman filter libraries: until they are preloaded in the background
+    # (during startup, takes some seconds on a pi), mode-s traffic is checked with the simple detection
+    if args['advanced_collision_detection'] and (not mode_s or collisiondetect.filters_ready):
         advanced_collision_detection(ac, traffic, mode_s)
     else:
         simple_collision_detection(ac, traffic, mode_s)

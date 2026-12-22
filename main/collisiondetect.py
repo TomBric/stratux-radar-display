@@ -248,7 +248,11 @@ def tcas_to_prio(tcas_state):
 # mode-s only targets, distance estimation and tau calculation
 # horizontal distance estimation uses a time based kalman filter. Additionally it is "gated" to ignore outliers
 
+filters_ready = False   # set by preload_filters() once numpy and bayesian_filters are completely imported
+
+
 def preload_filters():
+    global filters_ready
     # importing bayesian_filters pulls in scipy, which takes more than a second on a raspberry pi.
     # called once in a background thread during startup, so the first mode-s aircraft does not block the event loop.
     # the local imports in the filter functions are then only lookups in sys.modules
@@ -259,6 +263,7 @@ def preload_filters():
     except ImportError as e:   # must not stop the caller, error shows up again when a filter is set up
         rlog.debug(f"Collision detection: Could not preload Kalman filter libraries: {e}")
         return
+    filters_ready = True   # set only after the import finished, so the event loop never waits for the import lock
     rlog.debug(f"Collision detection: Kalman filter libraries loaded in {time.monotonic() - start:.1f} seconds")
 
 
