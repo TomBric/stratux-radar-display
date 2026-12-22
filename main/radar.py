@@ -95,6 +95,8 @@ UI_REACTION_TIME = 0.1
 MINIMAL_WAIT_TIME = 0.01  # give other coroutines some time to do their jobs
 BLUEZ_CHECK_TIME = 3.0
 WATCHDOG_TIMER = 3.0  # time after "no connection" is assumed, if no new situation is received
+LOOP_LAG_THRESHOLD = 1.0  # event loop blocked longer than this (secs): log it and give the watchdog one grace pass
+WATCHDOG_MAX_TIMER = 10.0  # "no connection" is assumed after this time even if the event loop keeps lagging
 CHECK_CONNECTION_TIMEOUT = 5.0
 SPEED_ARROW_TIME = 60  # time in seconds for the line that displays the speed
 # timeout used for regular status request, necessary towards stratux to keep the websockets open
@@ -909,10 +911,13 @@ def refresh_display(manual = False):
 async def display_and_cutoff():
     global aircraft_changed
 
+    last_pass = time.monotonic()   # end of the previous pass, to measure event loop lag
     try:
         while True:
+            planned_sleep = MIN_DISPLAY_REFRESH_TIME
             await asyncio.sleep(MIN_DISPLAY_REFRESH_TIME)
             if display_control.is_busy():
+                planned_sleep += display_refresh_time / 3
                 await asyncio.sleep(display_refresh_time / 3)
                 # try it several times to be as fast as possible
             else:
@@ -1033,14 +1038,26 @@ async def display_and_cutoff():
                 del all_ac[i]
             update_collision_indication()   # release indication if RA/TA traffic was removed
 
+            # loop lag: time of this pass beyond the planned sleeps, i.e. the event loop was blocked
+            # (by this task, e.g. an e-paper refresh, or by any other task during the sleeps)
+            now = time.monotonic()
+            loop_lag = now - last_pass - planned_sleep
+            last_pass = now
+            loop_blocked = loop_lag > LOOP_LAG_THRESHOLD
+            if loop_blocked:
+                rlog.debug(f"LOOP LAG: event loop blocked for {loop_lag:.1f} seconds (mode {Globals.mode})")
+
             # watchdog
-            if situation['last_update'] + WATCHDOG_TIMER < time.monotonic():
+            # if the loop was blocked, buffered situation messages could not be processed yet, so skip this pass
+            # to avoid a false "no connection"; the next pass (0.1 secs later) checks again
+            situation_age = now - situation['last_update']
+            if situation_age > WATCHDOG_MAX_TIMER or (situation_age > WATCHDOG_TIMER and not loop_blocked):
                 if situation['connected']:
                     situation['connected'] = False
                     situation['was_changed'] = True
                     ahrs['was_changed'] = True
                     gmeter['was_changed'] = True
-                    rlog.debug(f"WATCHDOG: No situation update received in {WATCHDOG_TIMER} seconds")
+                    rlog.debug(f"WATCHDOG: No situation update received in {situation_age:.1f} seconds")
     except asyncio.CancelledError:
         rlog.debug("Display task terminating ...")
         raise
