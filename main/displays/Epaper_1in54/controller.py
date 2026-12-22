@@ -166,14 +166,13 @@ class Epaper1in54(dcommon.GenericDisplay):
         self.device.Clear(0xFF)  # necessary to overwrite everything
         self.device.init(1)
 
-    def startup(self, version, target_ip, seconds):
+    def startup(self, version, target_ip):   # draws startup screen, no waiting (done in radar.py)
         logopath = str(Path(__file__).resolve().parent.joinpath('stratux-logo-150x150.bmp'))
         logo = Image.open(logopath)
         self.draw.bitmap((self.zerox-150//2, 0), logo, fill=self.TEXT_COLOR)
         versionstr = f"Radar {version}"
         self.centered_text(150, versionstr, self.VERYLARGE)
         self.display()
-        time.sleep(seconds)
 
     def situation(self, connected, gpsconnected, ownalt, course, rrange, altdifference, bt_devices, sound_active,
                   gps_quality, gps_h_accuracy, optical_bar, basemode, extsound,

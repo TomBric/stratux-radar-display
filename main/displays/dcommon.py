@@ -284,7 +284,7 @@ class GenericDisplay:
     def refresh(self):
         pass
 
-    def startup(self, version, target_ip, seconds):
+    def startup(self, version, target_ip):   # draws startup screen, no waiting (done in radar.py)
         pass
 
     def situation(self, connected, gpsconnected, ownalt, course, rrange, altdifference, bt_devices, sound_active,

@@ -102,6 +102,7 @@ SPEED_ARROW_TIME = 60  # time in seconds for the line that displays the speed
 # timeout used for regular status request, necessary towards stratux to keep the websockets open
 MIN_DISPLAY_REFRESH_TIME = 0.1
 # minimal time to wait for a display refresh, to give time for situation and traffic
+STARTUP_SCREEN_TIME = 4.0  # secs the startup screen is shown, non-blocking (asyncio.sleep in display_and_cutoff)
 MAX_TIMER_OFFSET = 10
 # max time the local system time and the received GPS-Time may differ. If they differ, system time will be set
 OPTICAL_ALIVE_BARS = 10
@@ -911,8 +912,16 @@ def refresh_display(manual = False):
 async def display_and_cutoff():
     global aircraft_changed
 
-    last_pass = time.monotonic()   # end of the previous pass, to measure event loop lag
     try:
+        # startup screen: draw it and wait with asyncio, so websockets, sensors and buttons already run meanwhile
+        if ble_address is None:
+            startup_host = "No Stratux" if no_stratux else url_host_base
+        else:
+            startup_host = f"BLE-{ble_address}"
+        display_control.startup(RADAR_VERSION, startup_host)
+        await asyncio.sleep(STARTUP_SCREEN_TIME)
+
+        last_pass = time.monotonic()   # end of the previous pass, to measure event loop lag
         while True:
             planned_sleep = MIN_DISPLAY_REFRESH_TIME
             await asyncio.sleep(MIN_DISPLAY_REFRESH_TIME)
@@ -1154,12 +1163,7 @@ def main():
     # Initialize sensors and simulation
     initialize_sensors_and_simulation()
     rlog.debug(f"Initialization finished. Global config {global_config}")
-    if ble_address is None:
-        startup_host = "No Stratux" if no_stratux else url_host_base
-        display_control.startup(RADAR_VERSION, startup_host, 4)
-    else:
-        display_control.startup(RADAR_VERSION, f"BLE-{ble_address}", 4)
-    
+    # startup screen is shown by display_and_cutoff() without blocking the event loop
     try:
         asyncio.run(coroutines())
     except asyncio.CancelledError:

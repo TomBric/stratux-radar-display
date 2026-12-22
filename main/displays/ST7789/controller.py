@@ -177,7 +177,7 @@ class ST7789(dcommon.GenericDisplay):
     def clear(self):
         self.draw.rectangle((0, 0, self.sizex - 1, self.sizey - 1), fill=self.BG_COLOR)
 
-    def startup(self, version, target_ip, seconds):
+    def startup(self, version, target_ip):   # draws startup screen, no waiting (done in radar.py)
         logopath = Path(__file__).resolve().parent / 'stratux-logo-128x128.bmp'
         logo = Image.open(logopath)
         self.draw.rectangle((0, 0, self.sizex-1, self.sizey-1), fill=self.BG_COLOR)
@@ -186,7 +186,6 @@ class ST7789(dcommon.GenericDisplay):
         self.centered_text(self.sizey - 2*self.VERYLARGE, "Radar "+version, self.VERYLARGE, color=self.TEXT_COLOR)
         self.centered_text(self.sizey - 10 - self.SMALL, "Connecting to " + target_ip, self.SMALL, color=self.TEXT_COLOR)
         self.display()
-        time.sleep(seconds)
 
 
     def situation(self, connected, gpsconnected, ownalt, course, rrange, altdifference, bt_devices, sound_active,
