@@ -946,7 +946,11 @@ async def display_and_cutoff():
         else:
             startup_host = f"BLE-{ble_address}"
         display_control.startup(RADAR_VERSION, startup_host)
-        await asyncio.sleep(STARTUP_SCREEN_TIME)
+        startup_begin = time.monotonic()
+        if args['advanced_collision_detection']:
+            # load scipy based kalman filters in a thread while the startup screen is shown, not in the event loop
+            await asyncio.to_thread(collisiondetect.preload_filters)
+        await asyncio.sleep(max(0.0, STARTUP_SCREEN_TIME - (time.monotonic() - startup_begin)))
 
         last_pass = time.monotonic()   # end of the previous pass, to measure event loop lag
         while True:
