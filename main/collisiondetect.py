@@ -194,14 +194,15 @@ def calc_tcas_state(traffic, situation, gps_distance):
 
     # first check if all data is available otherwise return unclear
     if not situation['gps_active'] or situation['gps_speed'] <= 0:
-        rlog.log(AIRCRAFT_DEBUG, f"No own gps signal: aircraft classified as 'unclear'")
+        rlog.log(AIRCRAFT_DEBUG, "No own gps signal: aircraft classified as 'unclear'")
         return 'unclear'
-    if any(key not in situation for key in ['own_altitude', 'vertical_speed']):
-        rlog.log(AIRCRAFT_DEBUG, f"Missing situation information about 'own_altitude' and 'vertical speed': aircraft classified as 'unclear'")
+    missing = [key for key in ['own_altitude', 'vertical_speed'] if key not in situation]
+    if missing:
+        rlog.log(AIRCRAFT_DEBUG, f"Missing situation information {missing}: aircraft classified as 'unclear'")
         return 'unclear'
-    if any(key not in traffic for key in ['Alt', 'Lat', 'Lng', 'Track', 'Speed', 'Vvel']):
-        rlog.log(AIRCRAFT_DEBUG,
-                 f"Missing full aircraft information either: ['Alt', 'Lat', 'Lng', 'Track', 'Speed', 'Vvel']: aircraft classified as 'unclear'")
+    missing = [key for key in ['Alt', 'Lat', 'Lng', 'Track', 'Speed', 'Vvel'] if key not in traffic]
+    if missing:
+        rlog.log(AIRCRAFT_DEBUG, f"Missing aircraft information {missing}: aircraft classified as 'unclear'")
         rlog.log(AIRCRAFT_DEBUG, f"Traffic was: {traffic}")
         return 'unclear'
 
@@ -364,7 +365,7 @@ def calc_modes_tcas_state(ac, situation):
 
     try:
         dist, v_close, v_fpm = update_traffic_adaptive(ac)
-        rlog.log(AIRCRAFT_DEBUG, f"Mode-S: result of kalman filters: ")
+        rlog.log(AIRCRAFT_DEBUG, "Mode-S: result of kalman filters: ")
         rlog.log(AIRCRAFT_DEBUG, f"  dist {dist} ")
         rlog.log(AIRCRAFT_DEBUG, f"  h_vel {v_close} ")
         rlog.log(AIRCRAFT_DEBUG, f"  v_fpm {v_fpm}")

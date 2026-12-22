@@ -468,7 +468,6 @@ def simple_collision_detection(ac, traffic, mode_s=False):
 
 
 def clear_aircraft_list():
-    global all_ac
     global aircraft_changed
     global last_arcposition
 
@@ -892,7 +891,6 @@ async def user_interface():
 
 def refresh_display(manual = False):
     global last_auto_refresh
-    global auto_refresh_time
 
     if not manual and auto_refresh_time == 0:   # no autorefresh option provided, do no automatic refresh
         return
@@ -910,7 +908,6 @@ def refresh_display(manual = False):
 
 async def display_and_cutoff():
     global aircraft_changed
-    global display_control
 
     try:
         while True:
@@ -925,7 +922,7 @@ async def display_and_cutoff():
                 elif Globals.mode == Modes.TIMER:  # Timer'
                     timerui.draw_timer(display_control, display_refresh_time)
                 elif Globals.mode == Modes.SHUTDOWN:  # shutdown
-                    final_shutdown = shutdownui.draw_shutdown(display_control)
+                    shutdownui.draw_shutdown(display_control)
                 elif Globals.mode == Modes.REFRESH_RADAR:  # refresh display, only relevant for epaper, mode was radar
                     rlog.debug("Radar: Display driver - Refreshing")
                     refresh_display(manual=True)
@@ -1220,7 +1217,7 @@ if __name__ == "__main__":
     try:
         display_control_module = importlib.import_module('displays.' + args['device'] + '.controller')
         display_control = display_control_module.radar_display  # inherited instance of GenericDisplay in imported module
-    except ModuleNotFoundError as e:
+    except ModuleNotFoundError:
         print("Error: Controller for device '{0}' not found. Aborting. ".format(args['device']))
         syslog.syslog(syslog.LOG_ERR, "Error: Controller for device '{0}' not found. Aborting. ".format(args['device']))
         sys.exit(1)

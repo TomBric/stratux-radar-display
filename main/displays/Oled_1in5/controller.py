@@ -375,7 +375,7 @@ class Oled1in5(dcommon.GenericDisplay):
             if index >= 0:
                 self.centered_text(0, f"Start-/Land #{index + 1}", self.SMALL)
             else:
-                self.centered_text(0, f"No Start-/Land Data", self.SMALL)
+                self.centered_text(0, "No Start-/Land Data", self.SMALL)
         if 'start_time' in values and isinstance(values['start_time'], datetime.datetime):
             st = values['start_time'].strftime("%H:%M:%S,%f")[:-5]
         else:

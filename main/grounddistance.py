@@ -232,9 +232,9 @@ class LidarSensor:   # Implementation for TFMini-Plus Lidar or TF02 Pro Lidar Se
                 self.celsius =  self.celsius / 8 - 256
                 rlog.log(value_debug_level, f"Lidar-Sensor: Distance {self.distance} Strength {self.strength} Celsius {self.celsius}")
             else:
-                 rlog.debug(f"Lidar-Sensor: Invalid checksum")
+                 rlog.debug("Lidar-Sensor: Invalid checksum")
         else:
-              rlog.debug(f"Lidar-Sensor: Error less bytes read than expected")
+              rlog.debug(f"Lidar-Sensor: Error less bytes read than expected ({len(result)} of {self.lidar_bytes})")
 
     def close(self):
         if self.ser is not None:
@@ -599,7 +599,7 @@ def check_countdown_screen():   # check whether countdown screen is to be displa
             trigger_timestamp = now
         elif now - trigger_timestamp > countdown_switch_delta:
             trigger_timestamp = None
-            rlog.debug(f"Timedelta to switch back reached. ")
+            rlog.debug("Timedelta to switch back reached. ")
             stop_countdown_screen()
     else:   # g_distance_valid, reset trigger_timestamp
         trigger_timestamp = None
@@ -667,7 +667,6 @@ def calculate_output_values():  # return output lines
 
 
 def evaluate_statistics(latest_stat):   # called via store_statistics by ground reader
-    global statistics
     global fly_status
     global runup_situation
     global start_situation

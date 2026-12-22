@@ -40,9 +40,7 @@ import sys
 import os
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 import arguments
-import radarmodes
 import alsaaudio
-import globals
 import subprocess
 import ipaddress
 import asyncio
@@ -56,8 +54,8 @@ from flask import Flask, render_template, request, flash, redirect, url_for, sen
 from markupsafe import Markup
 from flask_wtf import FlaskForm, CSRFProtect
 from flask_wtf.file import FileField
-from wtforms.validators import DataRequired, Length, Regexp, NumberRange, ValidationError
-from wtforms.fields import *
+from wtforms.validators import Length, Regexp, NumberRange, ValidationError
+from wtforms.fields import FloatField, IntegerField, RadioField, StringField, SubmitField
 from flask_bootstrap import Bootstrap5, SwitchField
 
 RADAR_WEB_VERSION = "1.2"
@@ -105,7 +103,7 @@ class Watchdog:
         os.kill(os.getpid(),signal.SIGINT)
 
     def _expire(self):
-        rlog.debug(f'radar-web: watchdog timeout expired! ')
+        rlog.debug('radar-web: watchdog timeout expired! ')
         self.do_expire()
 
     def start(self):
@@ -310,8 +308,8 @@ def cards_and_mixers():  # returns a list of (cardname, mixer) tuples, called fr
             kwargs = {'cardindex': cardno}
             for m in alsaaudio.mixers(**kwargs):
                 retvalue.append((alsaaudio.card_name(cardno)[0], m))
-    except alsaaudio.ALSAAudioError:
-        rlog.debug(f"ALSAAudioError retrieving cards and mixers ")
+    except alsaaudio.ALSAAudioError as e:
+        rlog.debug(f"ALSAAudioError retrieving cards and mixers: {e}")
     rlog.debug(f"Available Mixers: {retvalue} ")
     return retvalue
 
@@ -661,7 +659,6 @@ local_checklist_filename = ""
 def index():
     global result_message
     global local_checklist_filename
-    global ble_scan_timed_out
 
     watchdog.refresh()
     radar_form = RadarForm(cards_and_mixers(), stratux_mode)
@@ -715,7 +712,7 @@ def index():
             read_arguments(radar_form)  # reread arguments to get sequence nice
             read_app_arguments(radar_form)
             restart_radar()
-            result_message = f'Rebooting Radar. Please wait ...'
+            result_message = 'Rebooting Radar. Please wait ...'
             return redirect(url_for('result'))
         elif radar_form.save.data is True:
             if write_arguments(radar_form) is False:
@@ -750,11 +747,11 @@ def validate_uploaded_xml(xml_string):
         rlog.debug(f'Parsing of xml-checklist failed with error <{str(e)}>. File not uploaded!')
         return "File not uploaded! XML errors in file: " + str(e)
     try:
-        tmp = xml_dict['ALL_CHECKLISTS']['CHECKLIST']
+        xml_dict['ALL_CHECKLISTS']['CHECKLIST']
     except KeyError:
         rlog.debug("Checklist - KeyError understanding dict from xml")
         return("KeyError parsing XML. File not uploaded!")
-    rlog.debug(f'Checklist - XML parsed')
+    rlog.debug('Checklist - XML parsed')
     return None
 
 @app.route('/checklist', methods=['GET', 'POST'])
@@ -785,17 +782,17 @@ def checklist():
                 flash(Markup(f'Checklist successully uploaded to {secure_filename(cf.filename.data)}'), 'success')
                 return redirect(url_for('checklist'))
             except FileNotFoundError:
-                flash(Markup(f'File not found!'), 'error')
+                flash(Markup(f'File not found: {os.path.basename(xml_file)}'), 'error')
                 return redirect(url_for('checklist'))
             except PermissionError:
-                flash(Markup(f'Permission Error!'), 'error')
+                flash(Markup(f'Permission Error: {os.path.basename(xml_file)}'), 'error')
                 return redirect(url_for('checklist'))
             except Exception as e:
                 # Allgemeine Ausnahmebehandlung
                 flash(Markup(f'File Error: {e} '), 'error')
                 return redirect(url_for('checklist'))
         else:
-            flash(Markup(f'No file provided!'), 'error')
+            flash(Markup('No file provided!'), 'error')
             return redirect(url_for('checklist'))
     return render_template('checklist.html', checklist_form = cf)
 
@@ -848,10 +845,10 @@ if __name__ == '__main__':
     if shutdown_timer > 0:  # if zero: set no timeout
         watchdog.start()
     if shutdown_timer < 0:
-        rlog.debug(f"radar-web: not starting")
+        rlog.debug("radar-web: not starting")
         watchdog.do_expire()   # do not start at all, terminate nginx and this process
 
-    rlog.debug(f"radar-web: sudo systemctl start nginx")
+    rlog.debug("radar-web: sudo systemctl start nginx")
     os.system('sudo systemctl start nginx')  # just in case it has been stopped before
-    rlog.debug(f"radar-web: starting flask app")
+    rlog.debug("radar-web: starting flask app")
     app.run(debug=False)

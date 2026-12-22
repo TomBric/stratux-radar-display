@@ -43,7 +43,7 @@ import json
 import datetime
 import tempfile
 from radarmodes import Modes, next_mode_sequence
-from button_input import get_button_event, is_left, is_left_short, is_left_long, is_middle, is_middle_short, is_middle_long, is_right, is_right_short, is_right_long
+from button_input import get_button_event, is_left_short, is_left_long, is_middle, is_middle_short, is_middle_long, is_right_short
 
 # constants
 STATUS_TIMEOUT = 0.3
@@ -146,7 +146,6 @@ def init(config_file, url, target_ip, refresh):   # prepare everything
 
 
 def get_status():
-    global status_url
 
     if not status_url:
         return None
@@ -163,11 +162,9 @@ def get_status():
 
 def draw_status(display_control, bluetooth_active, extsound_active):
     global status_mode
-    global last_status_get
     global left
     global middle
     global right
-    global scan_end
 
     display_control.clear()
     now = time.time()
@@ -313,7 +310,7 @@ def read_network():
         rlog.debug(f'Network ssid read via iwgetid: {ssid}')
         return ssid
     else:
-        rlog.debug(f'No Network ssid read via iwgetid')
+        rlog.debug('No Network ssid read via iwgetid')
         return ""
 
 
@@ -327,7 +324,7 @@ def read_wlanip():
         rlog.debug(f'WLAN-IP read via hostname: {wlanip}')
         return wlanip
     else:
-        rlog.debug(f'No WLAN-IP received via hostname.')
+        rlog.debug('No WLAN-IP received via hostname.')
         return ""
 
 

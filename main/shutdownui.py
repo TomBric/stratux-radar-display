@@ -94,7 +94,6 @@ def clear_lingering_radar():     # remove other radar.py processes, necessary si
 
 def draw_shutdown(display_control):
     global clear_before_shutoff
-    global shutdown_mode
 
     if shutdown_time > 0:
         display_control.clear()

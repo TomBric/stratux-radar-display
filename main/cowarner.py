@@ -218,7 +218,6 @@ def check_alarm_level():   # check wether new alarm level should be reached, cal
 
 def read_co_value():     # called by sensor_read thread
     global cowarner_changed
-    global co_values
     global co_max
 
     cowarner_changed = True  # to display new value
@@ -248,7 +247,6 @@ def read_co_value():     # called by sensor_read thread
 def read_co_value_simulated():
     global simvalue
     global cowarner_changed
-    global co_values
     global co_max
 
     cowarner_changed = True  # to display new value
@@ -262,7 +260,6 @@ def read_co_value_simulated():
 
 def draw_cowarner(display_control, changed):
     global cowarner_changed
-    global co_warner_status
 
     if cowarner_active and (changed or cowarner_changed):
         cowarner_changed = False
@@ -326,7 +323,6 @@ def calibration():   # called by co-reader thread, performs calibration and ends
 def user_input():
     global cowarner_changed
     global co_max
-    global co_values
     global co_warner_status
     global calibration_end
     global sample_sum

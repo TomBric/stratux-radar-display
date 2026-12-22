@@ -141,8 +141,6 @@ def next_list(iterator):
 
 
 def draw_checklist(display_control, ui_changed):
-    global g_iterator
-    global g_checklist
     global g_checklist_changed
 
     if ui_changed or g_checklist_changed:

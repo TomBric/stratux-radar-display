@@ -136,12 +136,12 @@ def read_api_input():
 def run_flask():
     import subprocess
 
-    rlog.debug(f"radar-buttons: sudo systemctl start nginx")
+    rlog.debug("radar-buttons: sudo systemctl start nginx")
     res = subprocess.run(["sudo", "systemctl", "start", "nginx"], check=False)
     if res.returncode != 0:
         rlog.error(f"radarbuttons: Failed to start nginx, return code: {res.returncode}")
     else:
-        rlog.debug(f"radarbuttons: starting flask app")
+        rlog.debug("radarbuttons: starting flask app")
     create_api_app().run(port=5001, debug=False, use_reloader=False)
 
 

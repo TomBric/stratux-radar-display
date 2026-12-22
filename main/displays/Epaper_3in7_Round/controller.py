@@ -209,10 +209,10 @@ class Epaper3in7_Round(dcommon.GenericDisplay):
             t1 = "GPS"
             t2 = "NoFix"
         elif gps_quality == 1:
-            t1 = f"3DGPS"
+            t1 = "3DGPS"
             t2 = f"{round(gps_h_accuracy, 1)}m"
         elif gps_quality == 2:
-            t1 = f"DGNSS"
+            t1 = "DGNSS"
             t2 = f"{round(gps_h_accuracy, 1)}m"
         else:
             t1 = ""
@@ -437,7 +437,7 @@ class Epaper3in7_Round(dcommon.GenericDisplay):
             if index >= 0:
                 self.centered_text(0, f"Start-/Land #{index + 1}", self.SMALL)
             else:
-                self.centered_text(0, f"No Start-/Land Data", self.SMALL)
+                self.centered_text(0, "No Start-/Land Data", self.SMALL)
         offset = LEFT
         if 'start_time' in values and isinstance(values['start_time'], datetime.datetime):
             st = values['start_time'].strftime("%d.%m %H:%M")
