@@ -78,7 +78,6 @@ def init():
 
 
 def reset_values(situation):
-    global gps_distance_zero
     global baro_diff_zero
 
     gps_distance_zero['gps_active'] = situation['gps_active']
@@ -90,7 +89,6 @@ def reset_values(situation):
 
 
 def draw_distance(display_control, was_changed, connected, situation, ahrs):
-    global start_distance
 
     # display in any case, even if there is no change, since time is running anyhow
     display_control.clear()

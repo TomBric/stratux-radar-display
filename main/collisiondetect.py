@@ -32,10 +32,9 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE
 
 import math
+import importlib
 from globals import rlog, AIRCRAFT_DEBUG
-import numpy as np
 import time
-from bayesian_filters.kalman import KalmanFilter
 
 
 # Threshold to calculate potential collision, warning level low, INFO
@@ -196,14 +195,15 @@ def calc_tcas_state(traffic, situation, gps_distance):
 
     # first check if all data is available otherwise return unclear
     if not situation['gps_active'] or situation['gps_speed'] <= 0:
-        rlog.log(AIRCRAFT_DEBUG, f"No own gps signal: aircraft classified as 'unclear'")
+        rlog.log(AIRCRAFT_DEBUG, "No own gps signal: aircraft classified as 'unclear'")
         return 'unclear'
-    if any(key not in situation for key in ['own_altitude', 'vertical_speed']):
-        rlog.log(AIRCRAFT_DEBUG, f"Missing situation information about 'own_altitude' and 'vertical speed': aircraft classified as 'unclear'")
+    missing = [key for key in ['own_altitude', 'vertical_speed'] if key not in situation]
+    if missing:
+        rlog.log(AIRCRAFT_DEBUG, f"Missing situation information {missing}: aircraft classified as 'unclear'")
         return 'unclear'
-    if any(key not in traffic for key in ['Alt', 'Lat', 'Lng', 'Track', 'Speed', 'Vvel']):
-        rlog.log(AIRCRAFT_DEBUG,
-                 f"Missing full aircraft information either: ['Alt', 'Lat', 'Lng', 'Track', 'Speed', 'Vvel']: aircraft classified as 'unclear'")
+    missing = [key for key in ['Alt', 'Lat', 'Lng', 'Track', 'Speed', 'Vvel'] if key not in traffic]
+    if missing:
+        rlog.log(AIRCRAFT_DEBUG, f"Missing aircraft information {missing}: aircraft classified as 'unclear'")
         rlog.log(AIRCRAFT_DEBUG, f"Traffic was: {traffic}")
         return 'unclear'
 
@@ -248,7 +248,29 @@ def tcas_to_prio(tcas_state):
 # mode-s only targets, distance estimation and tau calculation
 # horizontal distance estimation uses a time based kalman filter. Additionally it is "gated" to ignore outliers
 
+filters_ready = False   # set by preload_filters() once numpy and bayesian_filters are completely imported
+
+
+def preload_filters():
+    global filters_ready
+    # importing bayesian_filters pulls in scipy, which takes more than a second on a raspberry pi.
+    # called once in a background thread during startup, so the first mode-s aircraft does not block the event loop.
+    # the local imports in the filter functions are then only lookups in sys.modules
+    start = time.monotonic()
+    try:
+        importlib.import_module('numpy')
+        importlib.import_module('bayesian_filters.kalman')
+    except ImportError as e:   # must not stop the caller, error shows up again when a filter is set up
+        rlog.debug(f"Collision detection: Could not preload Kalman filter libraries: {e}")
+        return
+    filters_ready = True   # set only after the import finished, so the event loop never waits for the import lock
+    rlog.debug(f"Collision detection: Kalman filter libraries loaded in {time.monotonic() - start:.1f} seconds")
+
+
 def setup_distance_filter(initial_dist):
+    import numpy as np
+    from bayesian_filters.kalman import KalmanFilter
+
     # kalman filter state x is: [distance, velocity], measurements z are: [distance], all values in nm
     f = KalmanFilter(dim_x=2, dim_z=1)
     f.x = np.array([[initial_dist], [0.]])
@@ -259,6 +281,9 @@ def setup_distance_filter(initial_dist):
 
 
 def setup_vertical_filter(initial_alt):
+    import numpy as np
+    from bayesian_filters.kalman import KalmanFilter
+
     # kalman filter state x is: [altitude, vertical_velocity], measurements z are: [altitude], all values in ft
     f = KalmanFilter(dim_x=2, dim_z=1)
     f.x = np.array([[initial_alt], [0.]])
@@ -269,6 +294,8 @@ def setup_vertical_filter(initial_alt):
 
 
 def update_traffic_adaptive(ac):
+    import numpy as np
+
     # used for mode-s only targets, returns distance, velocity, vertical velocity  by using kalman filters for distance and altitude
     # first horizontal distance estimation
     now = time.time()
@@ -358,7 +385,7 @@ def calc_modes_tcas_state(ac, situation):
 
     try:
         dist, v_close, v_fpm = update_traffic_adaptive(ac)
-        rlog.log(AIRCRAFT_DEBUG, f"Mode-S: result of kalman filters: ")
+        rlog.log(AIRCRAFT_DEBUG, "Mode-S: result of kalman filters: ")
         rlog.log(AIRCRAFT_DEBUG, f"  dist {dist} ")
         rlog.log(AIRCRAFT_DEBUG, f"  h_vel {v_close} ")
         rlog.log(AIRCRAFT_DEBUG, f"  v_fpm {v_fpm}")

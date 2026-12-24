@@ -33,7 +33,27 @@
 
 # radar command line arguments
 
+import argparse
+import math
 from pathlib import Path
+
+
+GROUND_DISTANCE_MIN_CM = 0.0
+GROUND_DISTANCE_MAX_CM = 500.0
+
+
+def ground_distance_cm(value):
+    # argparse type for ground distances: finite float within [GROUND_DISTANCE_MIN_CM, GROUND_DISTANCE_MAX_CM]
+    try:
+        distance = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid ground distance '{value}', must be a number in cm")
+    if not math.isfinite(distance) or not GROUND_DISTANCE_MIN_CM <= distance <= GROUND_DISTANCE_MAX_CM:
+        raise argparse.ArgumentTypeError(
+            f"ground distance {value} cm out of range, allowed: "
+            f"{GROUND_DISTANCE_MIN_CM:g}-{GROUND_DISTANCE_MAX_CM:g} cm")
+    return distance
+
 
 CONFIG_DIR = "config"
 FULL_CONFIG_DIR = str(Path(__file__).resolve().parent.parent.joinpath(CONFIG_DIR))
@@ -61,6 +81,8 @@ def add(ap):
     ap.add_argument("-chl", "--checklist", required=False, help="Checklist file name to use",
                     default=DEFAULT_CHECKLIST)
     ap.add_argument("-c", "--connect", required=False, help="Connect to Stratux-IP (deprecated, use --url instead)", default=DEFAULT_URL_HOST_BASE)
+    ap.add_argument("-nostr", "--nostratux", required=False,
+                    help="Run without connecting to a Stratux", action="store_true", default=False)
     ap.add_argument("-v", "--verbose", type=int, required=False, help="Debug output level [0-NoDebug 1-Debug 2-Collision 3-Aircraft 4-Situation]",
                     default=0)
     ap.add_argument("-r", "--registration", required=False, help="Display registration no",
@@ -79,13 +101,21 @@ def add(ap):
                     action="store_true", default=False)
     ap.add_argument("-gd", "--grounddistance", required=False, help="Activate ground distance sensor",
                     action="store_true", default=False)
-    ap.add_argument("-fb", "--fallback_distance", type=float, required=False,
+    ap.add_argument("-fb", "--fallback_distance", type=ground_distance_cm, required=False,
                     help="Fallback ground distance in cm if startup sensor reading is invalid", default=None)
+    ap.add_argument("-fd", "--fixeddistance", type=ground_distance_cm, required=False,
+                    help="Fixed ground distance in cm, instead of measuring at startup", default=None)
     ap.add_argument("-gb", "--groundbeep", required=False, help="Indicate ground distance via sound",
                     action="store_true", default=False)
     ap.add_argument("-cd", "--countdown", required=False, help="Show ground distance ground down screen",
                     action="store_true", default=False)
     ap.add_argument("-gi", "--gearindicate", required=False, help="Indicate gear warning",
+                    action="store_true", default=False)
+    ap.add_argument("-ra", "--resoladv", required=False,
+                    help="Indicate resolution advisory (RA) traffic by pulling GPIO5 low",
+                    action="store_true", default=False)
+    ap.add_argument("-ta", "--trafficadv", required=False,
+                    help="Indicate traffic advisory (TA) traffic by pulling GPIO6 low",
                     action="store_true", default=False)
     ap.add_argument("-acd", "--advanced_collision_detection", required=False, help="Use advanced collision detection algorithms",
                     action="store_true", default=False)

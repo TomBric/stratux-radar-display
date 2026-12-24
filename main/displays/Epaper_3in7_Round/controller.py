@@ -176,14 +176,13 @@ class Epaper3in7_Round(dcommon.GenericDisplay):
         self.device.Clear(0xFF, 0)  # necessary to overwrite everything
         self.device.init(1)
 
-    def startup(self, version, target_ip, seconds):
+    def startup(self, version, target_ip):   # draws startup screen, no waiting (done in radar.py)
         logopath = Path(__file__).resolve().parent / 'stratux-logo-192x192.bmp'
         logo = Image.open(logopath)
         self.draw.bitmap((self.zerox - 96, 0), logo, fill=self.TEXT_COLOR)
         self.centered_text(188, f"Radar {version}", self.LARGE)
         self.centered_text(self.sizey - 2 * self.VERYSMALL - 2, f"Connecting to {target_ip}", self.VERYSMALL)
         self.display()
-        time.sleep(seconds)
 
     def situation(self, connected, gpsconnected, ownalt, course, rrange, altdifference, bt_devices, sound_active,
                   gps_quality, gps_h_accuracy, optical_bar, basemode, extsound, co_alarmlevel, co_alarmstring, gps_speed_length):
@@ -209,10 +208,10 @@ class Epaper3in7_Round(dcommon.GenericDisplay):
             t1 = "GPS"
             t2 = "NoFix"
         elif gps_quality == 1:
-            t1 = f"3DGPS"
+            t1 = "3DGPS"
             t2 = f"{round(gps_h_accuracy, 1)}m"
         elif gps_quality == 2:
-            t1 = f"DGNSS"
+            t1 = "DGNSS"
             t2 = f"{round(gps_h_accuracy, 1)}m"
         else:
             t1 = ""
@@ -437,7 +436,7 @@ class Epaper3in7_Round(dcommon.GenericDisplay):
             if index >= 0:
                 self.centered_text(0, f"Start-/Land #{index + 1}", self.SMALL)
             else:
-                self.centered_text(0, f"No Start-/Land Data", self.SMALL)
+                self.centered_text(0, "No Start-/Land Data", self.SMALL)
         offset = LEFT
         if 'start_time' in values and isinstance(values['start_time'], datetime.datetime):
             st = values['start_time'].strftime("%d.%m %H:%M")

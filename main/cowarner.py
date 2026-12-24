@@ -40,8 +40,6 @@ import asyncio
 from typing import Any, cast
 import statusui
 import radarbluez
-from RPi import GPIO
-import numpy
 import radarmodes
 from globals import rlog, global_config, Modes
 from button_input import get_button_event, is_middle, is_left_short, is_left_long, is_right_short, is_right_long
@@ -65,7 +63,6 @@ MIN_SENSOR_WAIT_TIME = 0.01
 # minimal time in secs to wait when sensor is not yet ready
 MIN_SENSOR_CALIBRATION_WAIT_TIME = 0.5
 # minimal time in secs to wait during calibration and two sensor readings
-IOPIN = 16   # GPIO16 for indication of co warning, high on alarm (physical #36, connect to ground #34)
 INDICATION_TEST_TIME = 1   # time during startup when indication will be switched on for test
 
 WARNLEVEL = (   # ppmvalue, time after level is reached, alarmstring, time between repeats for spoken warning
@@ -128,6 +125,7 @@ def init(activate, config, debug_level, co_indication, simulation_mode=False, co
     global indicate_co_warning
     global co_simulation
     global co_warner_activated
+    global numpy_average
 
     if not activate and not simulation_mode:
         rlog.debug("CO-Warner - not activated")
@@ -164,20 +162,20 @@ def init(activate, config, debug_level, co_indication, simulation_mode=False, co
         rlog.debug("CO-Warner: simulation mode active.")
         co_simulation = True
         
+    from numpy import average as numpy_average
     cowarner_active = True
     co_warner_activated = True
     
     if co_indication:
-        indicate_co_warning = True
-        GPIO.setmode(GPIO.BCM)
-        GPIO.setwarnings(False)
-        GPIO.setup(IOPIN, GPIO.OUT, initial=GPIO.LOW)
-        rlog.debug("CO-Warner: indication for co alarm on PIN " + str(IOPIN) + " activated")
+        # GPIO16 (radarbuttons.CO_INDICATION), HIGH on alarm
+        indicate_co_warning = radarbuttons.init_co_indicator()
+        if indicate_co_warning:
+            rlog.debug(f"CO-Warner: indication for co alarm on GPIO{radarbuttons.CO_INDICATION} activated")
     return cowarner_active
 
 
 def shutdown():
-    pass    # nothing to do, GPIO will be cleaned up by sensor reader thread
+    radarbuttons.release_co_indicator()   # normally already done by sensor reader thread, safe to call twice
 
 
 def request_read():
@@ -204,7 +202,7 @@ def check_alarm_level():   # check wether new alarm level should be reached, cal
     for i in range(len(WARNLEVEL)-1, 0, -1):    # check all warnleves starting high e.g. (50, 3*30, "No CO alarm", None)
         num_values = math.floor(WARNLEVEL[i][1] / MIN_SENSOR_READ_TIME)   # number of values to take into account
         if len(co_values) >= num_values:   # if less values available, do not alarm
-            average = numpy.average(co_values[len(co_values)-num_values: len(co_values)])
+            average = numpy_average(co_values[len(co_values)-num_values: len(co_values)])
             # print("Average " + str(WARNLEVEL[i]) + ": " + str(num_values) + " values " + str(average) + " ppm")
             if average >= WARNLEVEL[i][0]:
                 if alarmlevel != i:
@@ -220,7 +218,6 @@ def check_alarm_level():   # check wether new alarm level should be reached, cal
 
 def read_co_value():     # called by sensor_read thread
     global cowarner_changed
-    global co_values
     global co_max
 
     cowarner_changed = True  # to display new value
@@ -250,7 +247,6 @@ def read_co_value():     # called by sensor_read thread
 def read_co_value_simulated():
     global simvalue
     global cowarner_changed
-    global co_values
     global co_max
 
     cowarner_changed = True  # to display new value
@@ -264,7 +260,6 @@ def read_co_value_simulated():
 
 def draw_cowarner(display_control, changed):
     global cowarner_changed
-    global co_warner_status
 
     if cowarner_active and (changed or cowarner_changed):
         cowarner_changed = False
@@ -328,7 +323,6 @@ def calibration():   # called by co-reader thread, performs calibration and ends
 def user_input():
     global cowarner_changed
     global co_max
-    global co_values
     global co_warner_status
     global calibration_end
     global sample_sum
@@ -368,12 +362,7 @@ def speak_co_warning(changed):
 
 def set_co_indication(changed):
     if changed and indicate_co_warning:
-        if alarmlevel > 0:
-            GPIO.output(IOPIN, GPIO.HIGH)
-            rlog.debug("CO-Warner: setting GPIO Pin " + str(IOPIN) + " to HIGH for co-alarm")
-        else:
-            GPIO.output(IOPIN, GPIO.LOW)
-            rlog.debug("CO-Warner: setting GPIO Pin " + str(IOPIN) + " to LOW for no co-alarm")
+        radarbuttons.co_indication(alarmlevel > 0)
 
 
 async def read_sensors():
@@ -381,10 +370,10 @@ async def read_sensors():
         try:
             rlog.debug("CO Sensor reader active ...")
             if indicate_co_warning:
-                rlog.debug("CO-Warner: Flashing GPIO Pin " + str(IOPIN) + " to test indication")
-                GPIO.output(IOPIN, GPIO.HIGH)
+                rlog.debug(f"CO-Warner: Flashing GPIO{radarbuttons.CO_INDICATION} to test indication")
+                radarbuttons.co_indication(True)
                 await asyncio.sleep(INDICATION_TEST_TIME)
-                GPIO.output(IOPIN, GPIO.LOW)
+                radarbuttons.co_indication(False)
             while True:
                 if co_warner_status == 0:   # normal read
                     try:
@@ -419,5 +408,5 @@ async def read_sensors():
             rlog.debug("CO sensor reader terminating ...")
             raise
         finally:
-            GPIO.cleanup(IOPIN)
-            rlog.debug(f"Cowarner-sensor reader: GPIO state of PIN {IOPIN} cleaned up safely.")
+            radarbuttons.release_co_indicator()
+            rlog.debug("Cowarner-sensor reader: CO indication GPIO released safely.")

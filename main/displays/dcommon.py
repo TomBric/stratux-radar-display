@@ -284,7 +284,7 @@ class GenericDisplay:
     def refresh(self):
         pass
 
-    def startup(self, version, target_ip, seconds):
+    def startup(self, version, target_ip):   # draws startup screen, no waiting (done in radar.py)
         pass
 
     def situation(self, connected, gpsconnected, ownalt, course, rrange, altdifference, bt_devices, sound_active,
@@ -668,7 +668,7 @@ class GenericDisplay:
             self.centered_text(3*self.SMALL + self.VERYLARGE, "not active", self.VERYLARGE)
             return
         if not ground_distance_valid:   # no valid distance value available, that means measurement out of range
-            text = f"No contact"
+            text = "No contact"
             self.draw.text((self.sizex // 2, self.sizey // 2), text, font=self.fonts[self.VERYLARGE],
                            fill=self.TEXT_COLOR, anchor='mm')  # anchor 'mm' sets the middle of the text to the middle of the position
             return

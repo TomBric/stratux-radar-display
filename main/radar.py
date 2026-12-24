@@ -38,12 +38,12 @@ import asyncio
 import socket
 from asyncio import CancelledError
 
-import websockets
 import math
 import time
 
 import arguments
 import radarbluez
+import radarbuttons
 import radarui
 import timerui
 import shutdownui
@@ -65,8 +65,8 @@ import checklist
 import logging
 from logging.handlers import RotatingFileHandler
 import collisiondetect
-import ble
 import dispatcher
+import airsimulation
 
 from datetime import datetime, timezone
 from pathlib import Path
@@ -77,7 +77,7 @@ import syslog
 from globals import rlog, Globals, Modes, global_config, SITUATION_DEBUG, AIRCRAFT_DEBUG, COLLISION_DEBUG
 
 # constants
-RADAR_VERSION = "3.1"
+RADAR_VERSION = "3.2"
 
 RETRY_TIMEOUT = 1
 LOST_CONNECTION_TIMEOUT = 0.3
@@ -95,11 +95,14 @@ UI_REACTION_TIME = 0.1
 MINIMAL_WAIT_TIME = 0.01  # give other coroutines some time to do their jobs
 BLUEZ_CHECK_TIME = 3.0
 WATCHDOG_TIMER = 3.0  # time after "no connection" is assumed, if no new situation is received
+LOOP_LAG_THRESHOLD = 1.0  # event loop blocked longer than this (secs): log it and give the watchdog one grace pass
+WATCHDOG_MAX_TIMER = 10.0  # "no connection" is assumed after this time even if the event loop keeps lagging
 CHECK_CONNECTION_TIMEOUT = 5.0
 SPEED_ARROW_TIME = 60  # time in seconds for the line that displays the speed
 # timeout used for regular status request, necessary towards stratux to keep the websockets open
 MIN_DISPLAY_REFRESH_TIME = 0.1
 # minimal time to wait for a display refresh, to give time for situation and traffic
+STARTUP_SCREEN_TIME = 4.0  # secs the startup screen is shown, non-blocking (asyncio.sleep in display_and_cutoff)
 MAX_TIMER_OFFSET = 10
 # max time the local system time and the received GPS-Time may differ. If they differ, system time will be set
 OPTICAL_ALIVE_BARS = 10
@@ -121,9 +124,11 @@ extsound_active = False
 measure_flighttime = False
 co_warner_activated = False
 grounddistance_activated = False
-grounddistance_fallback_cm: float = 0.0
+grounddistance_fallback_cm: float | None = None
+grounddistance_fixed_cm: float | None = None
 
 url_host_base = arguments.DEFAULT_URL_HOST_BASE
+no_stratux = False
 url_situation_ws = ""
 url_radar_ws = ""
 url_status_ws = ""
@@ -131,6 +136,11 @@ url_settings_set = ""
 url_settings_get = ""
 url_status_get = ""
 url_status_set = ""
+url_shutdown = ""
+url_reboot = ""
+url_gmeter_reset = ""
+url_caging = ""
+url_calibrate = ""
 device = ""
 sound_mixer = None
 auto_refresh_time = 0   # time in seconds for automatic refresh for epaper
@@ -164,14 +174,13 @@ bt_devices = 0
 bluetooth = False  # True if bluetooth is enabled by parameter -b
 optical_alive = -1
 co_indication = False  # True if indication via GPIO Pin 16 is on for co
+resol_adv_indication = False  # True if RA traffic is indicated via GPIO5 pulled low (option -ra)
+traffic_adv_indication = False  # True if TA traffic is indicated via GPIO6 pulled low (option -ta)
 gear_indication = False  # True if indication via GPIO Pin 19 is on for reading gear status (pull down if gear is down)
 groundbeep = False  # True if indication of ground distance via audio
 countdown = False # True if ground distance with countdown screen is shown
 simulation_mode = False  # if true, do simulation mode for grounddistance (for testing purposes)
 aircraft_simulation = None   # if a string is provided read simulation data from file and simulate traffic
-
-radar_sound_off_sound = None   # prepared sound output for "sound off"
-radar_sound_on_sound = None    # prepared send output for "sound on"
 
 AUDIO_TIMEOUTS ={0: 0, 1: 10, 2:30, 3:0, 4:0}   # time in seconds to repeat audio of prio x traffic, if zero do not repeat
 # E.g. Prio 1 (RA) traffic will be repeated after 10 secondes, Prio 2 (TA) after 30 secs
@@ -415,8 +424,17 @@ def check_clear_of_traffic():   # check if there is still a RA or TA situation i
     return True
 
 
+def update_collision_indication():   # set gpio outputs for RA/TA as long as any aircraft is in this prio
+    if not (resol_adv_indication or traffic_adv_indication):
+        return
+    prios = {ac.get('prio') for ac in all_ac.values()}
+    radarbuttons.collision_indication(1 in prios, 2 in prios)
+
+
 def collision_detection(ac, traffic, mode_s=False):
-    if args['advanced_collision_detection']:
+    # mode-s advanced detection needs the kalman filter libraries: until they are preloaded in the background
+    # (during startup, takes some seconds on a pi), mode-s traffic is checked with the simple detection
+    if args['advanced_collision_detection'] and (not mode_s or collisiondetect.filters_ready):
         advanced_collision_detection(ac, traffic, mode_s)
     else:
         simple_collision_detection(ac, traffic, mode_s)
@@ -455,7 +473,6 @@ def simple_collision_detection(ac, traffic, mode_s=False):
 
 
 def clear_aircraft_list():
-    global all_ac
     global aircraft_changed
     global last_arcposition
 
@@ -577,6 +594,7 @@ def new_traffic(json_str):
                 ac['x'] = -1
                 ac['y'] = -1
             collision_detection(ac, traffic, False)
+            update_collision_indication()
         elif traffic.get('Last_source') == SOURCE_1090:   # only modes traffic comes with an estimated distance
             rlog.log(AIRCRAFT_DEBUG, f"RADAR: No position traffic {traffic['Icao_addr']:X} from source {source} "
                                      f"in {distcirc:.1f} nm")
@@ -585,6 +603,7 @@ def new_traffic(json_str):
                 last_arcposition = display_control.next_arcposition(last_arcposition)  # display specific
                 ac['arcposition'] = last_arcposition
             collision_detection(ac, traffic, True)
+            update_collision_indication()
     except json.JSONDecodeError:
         rlog.debug(f"JSONDecodeError decoding traffic payload: {json_str}")
     except KeyError:  # to be safe in case keys are changed in Stratux
@@ -633,7 +652,7 @@ def new_situation(json_str):
     rlog.log(SITUATION_DEBUG, "New Situation" + json_str)
     sit = json.loads(json_str)
     try:
-        situation['last_update'] = time.time()
+        situation['last_update'] = time.monotonic()  # monotonic: not affected by setting system time from GPS
         if not situation['connected']:
             situation['connected'] = True
             situation['was_changed'] = True
@@ -736,6 +755,7 @@ def new_situation(json_str):
 
 
 async def listen_forever(path, name, callback):
+    import websockets   # imported lazily, not needed without stratux connection
     rlog.debug(name + " waiting for " + path)
     while True:
         # outer loop restarted every time the connection fails
@@ -805,10 +825,10 @@ async def user_interface():
                 if toggle_sound:
                     radarui.sound_on = not radarui.sound_on
                     if radarui.sound_on:
-                        radarbluez.speak_sound(radar_sound_on_sound, "Radar sound on")
+                        radarbluez.speak_sound(radarbluez.radar_sound_on_sound, "Radar sound on")
                     else:
                         radarbluez.stop_sounds()  # immediately stop all sound output and thread clears queue
-                        radarbluez.speak_sound(radar_sound_off_sound, "Radar sound off")
+                        radarbluez.speak_sound(radarbluez.radar_sound_off_sound, "Radar sound off")
                     Globals.refresh = True
             elif Globals.mode == Modes.TIMER:  # Timer mode
                 next_mode = timerui.user_input()
@@ -828,7 +848,8 @@ async def user_interface():
                     vertical_max = 0.0
                     vertical_min = 0.0
             elif Globals.mode == Modes.STRATUX_STATUS:  # stratux status
-                stratuxstatus.start()  # starts status_listener couroutine if not yet running
+                if not no_stratux:
+                    stratuxstatus.start()  # starts status_listener couroutine if not yet running
                 next_mode = stratuxstatus.user_input()
                 if next_mode != Modes.NO_CHANGE and next_mode != Modes.STRATUX_STATUS:
                     stratuxstatus.stop()  # stops status_listener
@@ -875,7 +896,6 @@ async def user_interface():
 
 def refresh_display(manual = False):
     global last_auto_refresh
-    global auto_refresh_time
 
     if not manual and auto_refresh_time == 0:   # no autorefresh option provided, do no automatic refresh
         return
@@ -893,12 +913,26 @@ def refresh_display(manual = False):
 
 async def display_and_cutoff():
     global aircraft_changed
-    global display_control
 
     try:
+        # startup screen: draw it and wait with asyncio, so websockets, sensors and buttons already run meanwhile
+        if ble_address is None:
+            startup_host = "No Stratux" if no_stratux else url_host_base
+        else:
+            startup_host = f"BLE-{ble_address}"
+        display_control.startup(RADAR_VERSION, startup_host)
+        startup_begin = time.monotonic()
+        if args['advanced_collision_detection']:
+            # load scipy based kalman filters in a thread while the startup screen is shown, not in the event loop
+            await asyncio.to_thread(collisiondetect.preload_filters)
+        await asyncio.sleep(max(0.0, STARTUP_SCREEN_TIME - (time.monotonic() - startup_begin)))
+
+        last_pass = time.monotonic()   # end of the previous pass, to measure event loop lag
         while True:
+            planned_sleep = MIN_DISPLAY_REFRESH_TIME
             await asyncio.sleep(MIN_DISPLAY_REFRESH_TIME)
             if display_control.is_busy():
+                planned_sleep += display_refresh_time / 3
                 await asyncio.sleep(display_refresh_time / 3)
                 # try it several times to be as fast as possible
             else:
@@ -908,7 +942,7 @@ async def display_and_cutoff():
                 elif Globals.mode == Modes.TIMER:  # Timer'
                     timerui.draw_timer(display_control, display_refresh_time)
                 elif Globals.mode == Modes.SHUTDOWN:  # shutdown
-                    final_shutdown = shutdownui.draw_shutdown(display_control)
+                    shutdownui.draw_shutdown(display_control)
                 elif Globals.mode == Modes.REFRESH_RADAR:  # refresh display, only relevant for epaper, mode was radar
                     rlog.debug("Radar: Display driver - Refreshing")
                     refresh_display(manual=True)
@@ -1017,15 +1051,28 @@ async def display_and_cutoff():
                     aircraft_changed = True
             for i in to_delete:
                 del all_ac[i]
+            update_collision_indication()   # release indication if RA/TA traffic was removed
+
+            # loop lag: time of this pass beyond the planned sleeps, i.e. the event loop was blocked
+            # (by this task, e.g. an e-paper refresh, or by any other task during the sleeps)
+            now = time.monotonic()
+            loop_lag = now - last_pass - planned_sleep
+            last_pass = now
+            loop_blocked = loop_lag > LOOP_LAG_THRESHOLD
+            if loop_blocked:
+                rlog.debug(f"LOOP LAG: event loop blocked for {loop_lag:.1f} seconds (mode {Globals.mode})")
 
             # watchdog
-            if situation['last_update'] + WATCHDOG_TIMER < time.time():
+            # if the loop was blocked, buffered situation messages could not be processed yet, so skip this pass
+            # to avoid a false "no connection"; the next pass (0.1 secs later) checks again
+            situation_age = now - situation['last_update']
+            if situation_age > WATCHDOG_MAX_TIMER or (situation_age > WATCHDOG_TIMER and not loop_blocked):
                 if situation['connected']:
                     situation['connected'] = False
                     situation['was_changed'] = True
                     ahrs['was_changed'] = True
                     gmeter['was_changed'] = True
-                    rlog.debug(f"WATCHDOG: No situation update received in {WATCHDOG_TIMER} seconds")
+                    rlog.debug(f"WATCHDOG: No situation update received in {situation_age:.1f} seconds")
     except asyncio.CancelledError:
         rlog.debug("Display task terminating ...")
         raise
@@ -1036,13 +1083,24 @@ async def display_and_cutoff():
 
 async def coroutines():
     try:
-        tr_handler = asyncio.create_task(listen_forever(url_radar_ws, "TrafficHandler", new_traffic), name="TrafficHandler")
-        sit_handler = asyncio.create_task(listen_forever(url_situation_ws, "SituationHandler", new_situation), name="SituationHandler")
+        tasks = []
+        if ble_address is not None:
+            import ble
+            tasks.append(asyncio.create_task(ble.listen_to_ble(), name="BLEHandler"))
+        elif not no_stratux:
+            tasks.extend([
+                asyncio.create_task(listen_forever(url_radar_ws, "TrafficHandler", new_traffic), name="TrafficHandler"),
+                asyncio.create_task(listen_forever(url_situation_ws, "SituationHandler", new_situation), name="SituationHandler"),
+            ])
+        if aircraft_simulation is not None:
+            tasks.append(asyncio.create_task(
+                airsimulation.sim_handler(aircraft_simulation, new_traffic, new_situation), name="AirSimHandler"))
         dis_cutoff = asyncio.create_task(display_and_cutoff(), name="DisplayHandler")
         sensor_reader = asyncio.create_task(cowarner.read_sensors(), name="SensorReader")
         ground_sensor_reader = asyncio.create_task(grounddistance.read_ground_sensor(), name="GroundDistanceReader")
         u_interface = asyncio.create_task(user_interface(), name="UserInterface")
-        await asyncio.gather(tr_handler, sit_handler, dis_cutoff, u_interface, sensor_reader, ground_sensor_reader)
+        tasks.extend([dis_cutoff, u_interface, sensor_reader, ground_sensor_reader])
+        await asyncio.gather(*tasks)
         # With python 3.11 a TaskGroup could be used to ensure theat coroutine exceptions are propagated to main task
     except asyncio.CancelledError:
         rlog.debug("Coroutines cancelled")
@@ -1059,29 +1117,30 @@ def initialize_ui_components():
     shutdownui.init(url_shutdown, url_reboot)
     timerui.init(global_config)
     ahrsui.init(url_calibrate, url_caging)
-    statusui.init(CONFIG_FILE, url_status_get, url_host_base, display_refresh_time, global_config)
+    statusui.init(CONFIG_FILE, url_status_get, url_host_base, display_refresh_time)
     gmeterui.init(url_gmeter_reset)
     stratuxstatus.init(url_status_ws, url_settings_get, url_settings_set)
     flighttime.init(measure_flighttime, SAVED_FLIGHTS)
     checklist.init(xml_checklist)
-    ble.init(ble_address, situation)
+    if ble_address is not None:
+        import ble   # imported lazily, only needed with option -ble
+        ble.init(ble_address, situation)
     return True
 
 
 def setup_event_handlers():
     """Register radar callbacks in the neutral dispatcher."""
-    dispatcher.register_traffic_handler(new_traffic)
-    dispatcher.register_situation_handler(new_situation)
+    if not no_stratux or ble_address is not None:
+        dispatcher.register_traffic_handler(new_traffic)
+        dispatcher.register_situation_handler(new_situation)
     dispatcher.register_shutdown_handler(quit_gracefully)
 
 
 def initialize_audio_system():
     """Initialize audio system and prepare sounds."""
-    global extsound_active, bluetooth_active, radar_sound_on_sound, radar_sound_off_sound
+    global extsound_active, bluetooth_active
     
     extsound_active, bluetooth_active = radarbluez.sound_init(global_config, bluetooth, sound_mixer)
-    radar_sound_on_sound = radarbluez.prepare_sounds_string("Radar sound on")
-    radar_sound_off_sound = radarbluez.prepare_sounds_string("Radar sound off")
 
 
 def initialize_sensors_and_simulation():
@@ -1089,8 +1148,10 @@ def initialize_sensors_and_simulation():
     cowarner.init(co_warner_activated, global_config, SITUATION_DEBUG, co_indication, co_simulation_mode, co_i2c_0)
     grounddistance.init(grounddistance_activated, SAVED_STATISTICS, SITUATION_DEBUG,
                         groundbeep, countdown, gear_indication, situation, simulation_mode,
-                        grounddistance_fallback_cm)
+                        grounddistance_fallback_cm, grounddistance_fixed_cm)
     simulation.init(simulation_mode)
+    if resol_adv_indication or traffic_adv_indication:
+        radarbuttons.init_collision_indicator(resol_adv_indication, traffic_adv_indication)
 
 
 def main():
@@ -1108,11 +1169,7 @@ def main():
     # Initialize sensors and simulation
     initialize_sensors_and_simulation()
     rlog.debug(f"Initialization finished. Global config {global_config}")
-    if ble_address is None:
-        display_control.startup(RADAR_VERSION, url_host_base, 4)
-    else:
-        display_control.startup(RADAR_VERSION, f"BLE-{ble_address}", 4)
-    
+    # startup screen is shown by display_and_cutoff() without blocking the event loop
     try:
         asyncio.run(coroutines())
     except asyncio.CancelledError:
@@ -1135,6 +1192,7 @@ def quit_gracefully(*argus):
         pass
     radarbluez.sound_terminate()
     cowarner.shutdown()  # release GPIO
+    radarbuttons.release_collision_indicator()  # release RA/TA GPIOs
 
 
 def radar_excepthook(exc_type, exc_value, exc_traceback):
@@ -1182,10 +1240,11 @@ if __name__ == "__main__":
     rlog.debug("\n\n")
     rlog.debug(f"Stratux-Radar-Display started.\nArgs: {args}")
     url_host_base = args['connect']
+    no_stratux = args['nostratux'] or args['ble'] is not None
     try:
         display_control_module = importlib.import_module('displays.' + args['device'] + '.controller')
         display_control = display_control_module.radar_display  # inherited instance of GenericDisplay in imported module
-    except ModuleNotFoundError as e:
+    except ModuleNotFoundError:
         print("Error: Controller for device '{0}' not found. Aborting. ".format(args['device']))
         syslog.syslog(syslog.LOG_ERR, "Error: Controller for device '{0}' not found. Aborting. ".format(args['device']))
         sys.exit(1)
@@ -1197,11 +1256,13 @@ if __name__ == "__main__":
     co_indication = args['coindicate']
     co_i2c_0 = args['coi2c0']
     grounddistance_activated = args['grounddistance']
-    fallback_option = args['fallback_distance']
-    grounddistance_fallback_cm = float(fallback_option) if isinstance(fallback_option, (int, float)) and fallback_option > 0 else 0.0
+    grounddistance_fallback_cm = args['fallback_distance']
+    grounddistance_fixed_cm = args['fixeddistance']
     groundbeep = args['groundbeep']
     countdown = args['countdown']
     gear_indication = args['gearindicate']
+    resol_adv_indication = args['resoladv']
+    traffic_adv_indication = args['trafficadv']
     simulation_mode = args['simulation']
     co_simulation_mode = args['cosimulation']
     button_api_active = args['buttonapi']
@@ -1215,6 +1276,9 @@ if __name__ == "__main__":
     global_config['sound_volume'] = args['extsound']  # 0 if not enabled
     if global_config['sound_volume'] < 0 or global_config['sound_volume'] > 100:
         global_config['sound_volume'] = 50  # set to a medium value if strange number used
+    # used for welcome message only: True in real standalone mode, BLE counts as a radar connection
+    global_config['nostratux'] = args['nostratux'] and args['ble'] is None
+    global_config['grounddistance'] = grounddistance_activated   # used for welcome message only
     aircraft_simulation = args['aircraftsim']  # set to None if parameter is not set
     ble_address = args['ble']
 
@@ -1222,28 +1286,21 @@ if __name__ == "__main__":
     saved_config = statusui.read_config(CONFIG_FILE)
     rlog.debug(f"Saved config read: {saved_config}")
     if saved_config is not None:
-        if 'stratux_ip' in saved_config:
-            url_host_base = saved_config['stratux_ip']  # set stratux ip if interactively changed one time
-        if 'display_tail' in saved_config:
-            global_config['display_tail'] = saved_config['display_tail']
-        if 'distance_warnings' in saved_config:
-            global_config['distance_warnings'] = saved_config['distance_warnings']
-        if 'sound_volume' in saved_config:
-            global_config['sound_volume'] = saved_config['sound_volume']
         if 'CO_warner_R0' in saved_config:
             global_config['CO_warner_R0'] = saved_config['CO_warner_R0']
-    url_situation_ws = "ws://" + url_host_base + "/situation"
-    url_radar_ws = "ws://" + url_host_base + "/radar"
-    url_status_ws = "ws://" + url_host_base + "/status"
-    url_shutdown = "http://" + url_host_base + "/shutdown"
-    url_reboot = "http://" + url_host_base + "/reboot"
-    url_settings_set = "http://" + url_host_base + "/setSettings"
-    url_settings_get = "http://" + url_host_base + "/getSettings"
-    url_gmeter_reset = "http://" + url_host_base + "/resetGMeter"
-    url_status_get = "http://" + url_host_base + "/getStatus"
-    url_status_set = "http://" + url_host_base + "/setStatus"
-    url_caging = "http://" + url_host_base + "/cageAHRS"
-    url_calibrate = "http://" + url_host_base + "/calibrateAHRS"
+    if not no_stratux:
+        url_situation_ws = "ws://" + url_host_base + "/situation"
+        url_radar_ws = "ws://" + url_host_base + "/radar"
+        url_status_ws = "ws://" + url_host_base + "/status"
+        url_shutdown = "http://" + url_host_base + "/shutdown"
+        url_reboot = "http://" + url_host_base + "/reboot"
+        url_settings_set = "http://" + url_host_base + "/setSettings"
+        url_settings_get = "http://" + url_host_base + "/getSettings"
+        url_gmeter_reset = "http://" + url_host_base + "/resetGMeter"
+        url_status_get = "http://" + url_host_base + "/getStatus"
+        url_status_set = "http://" + url_host_base + "/setStatus"
+        url_caging = "http://" + url_host_base + "/cageAHRS"
+        url_calibrate = "http://" + url_host_base + "/calibrateAHRS"
 
     try:
         signal.signal(signal.SIGTERM, quit_gracefully)  # shutdown initiated e.g. by stratux shutdown

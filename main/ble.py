@@ -31,7 +31,6 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-from bleak import BleakClient, BleakScanner
 from globals import rlog
 from pathlib import Path
 import math
@@ -198,7 +197,6 @@ def parse_PFLAA(fields):
     #   [9] GroundSpeed  : m/s (may be empty)
     #  [10] ClimbRate    : m/s, positive = climbing (may be empty)
     #  [11] AcftType     : aircraft type code (not used)
-    global situation_msg
     if len(fields) < 11:
         rlog.debug(f"NMEA: Incomplete PFLAA sentence: {fields}")
         return None
@@ -264,7 +262,6 @@ def parse_PFLAA(fields):
 def parse_GNGLL(fields):
     # Parse GNGLL NMEA sentence and update situation_msg
     # Format: $GNGLL,lat,N/S,lon,E/W,hhmmss.ss,A/V*hh
-    global situation_msg
     if len(fields) < 7:
         rlog.debug(f"NMEA: Incomplete GNGLL sentence: {fields}")
         return False
@@ -312,7 +309,6 @@ def parse_GNGLL(fields):
 def parse_GNGGA(fields):
     # Parse GNGGA NMEA sentence and update situation_msg
     # Format: $GNGGA,hhmmss.ss,lat,N/S,lon,E/W,fix_quality,num_satellites,hdop,altitude,M,geoid_sep,M,dgps_age,dgps_station_id*hh
-    global situation_msg
     if len(fields) < 15:
         rlog.debug(f"NMEA: Incomplete GNGGA sentence: {fields}")
         return False
@@ -362,7 +358,6 @@ def _parse_nmea_coordinate(value, hemisphere, degree_digits):
 def _parse_rmc(fields, sentence_type):
     # Common parser for GPRMC / GNRMC / GNMRC sentences
     # Format: $--RMC,hhmmss.ss,A,lat,N,lon,E,speed,track,date,magvar,E/W*hh
-    global situation_msg
     if len(fields) < 12:
         rlog.debug(f"NMEA: Incomplete {sentence_type} sentence: {fields}")
         return False
@@ -395,7 +390,6 @@ def parse_GPRMC(fields):
 def parse_GNGSA(fields):
     # Parse GNGSA NMEA sentence and update situation_msg
     # Format: $GNGSA,<Mode>,<FixType>,<PRN1>,...,<PRN12>,<PDOP>,<HDOP>,<VDOP>*hh
-    global situation_msg
     if len(fields) < 17:
         rlog.debug(f"NMEA: Incomplete GNGSA sentence: {fields}")
         return False
@@ -437,7 +431,6 @@ def parse_GNRMC(fields):
 def parse_POGNB(fields):
     # Parse POGNB NMEA sentence and update situation_msg
     # Format: $POGNB,battery_voltage, temperature, pressure/pascals, sensor_noise, pressure alt/m, gps_alt/m, vertical_velocity/m/s
-    global situation_msg
     if len(fields) < 7:
         rlog.debug(f"NMEA: Incomplete POGNB sentence: {fields}")
         return False
@@ -466,7 +459,6 @@ def parse_GNMRC(fields):
 def parse_GNVTG(fields):
     # Parse GNVTG NMEA sentence and update situation_msg
     # Format: $GNVTG,<TrackTrue>,T,<TrackMagnetic>,M,<SpeedKnots>,N,<SpeedKmh>,K*hh
-    global situation_msg
     if len(fields) < 9:
         rlog.debug(f"NMEA: Incomplete GNVTG sentence: {fields}")
         return False
@@ -489,7 +481,6 @@ def parse_GNVTG(fields):
 def parse_RPYL(fields):
     # Parse RPYL NMEA sentence and update situation_msg
     # Format: $RPYL,<Pitch>,<Roll>,<GyroHeading>,<SlipSkid>,<Status>,<GLoad>,<GLoadMax>,<GLoadMin>*hh
-    global situation_msg
     if len(fields) < 9:
         rlog.debug(f"NMEA: Incomplete RPYL sentence: {fields}")
         return False
@@ -528,11 +519,11 @@ def _emit_traffic_update(message):
 def handle_nmea_data(nmea_sentence):
     # Verify checksum before parsing
     if "*" not in nmea_sentence:
-        rlog.debug(f"NMEA: Invalid NMEA sentence: Missing checksum")
+        rlog.debug("NMEA: Invalid NMEA sentence: Missing checksum")
         return
     split_sentence = nmea_sentence.strip().split("*", 1)
     if len(split_sentence) != 2 or not split_sentence[1]:
-        rlog.debug(f"NMEA: Invalid NMEA sentence: malformed checksum separator")
+        rlog.debug("NMEA: Invalid NMEA sentence: malformed checksum separator")
         return
     data, checksum = split_sentence
     # Remove leading '$' if present
@@ -603,6 +594,7 @@ def _handle_ble_payload(data):
 
 
 async def listen_to_ble():
+    from bleak import BleakClient   # imported lazily, bleak is slow to load
     address = ble_address
     if address is None:
         rlog.debug("Ble: No BLE address configured")
@@ -653,6 +645,7 @@ async def listen_to_ble():
 async def search_ble():
     # search for ble devices, returns list of dictionaries with name and address of devices
     # that advertise service FFE0 and provide characteristic FFE1
+    from bleak import BleakScanner   # imported lazily, bleak is slow to load
     found_devices = []
     timed_out = False
     try:
