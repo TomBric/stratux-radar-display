@@ -83,11 +83,8 @@ if [ "$UART" = true ]; then
   [ -f "$BOOT_CONFIG" ] || BOOT_CONFIG=/boot/config.txt
   [ -f "$BOOT_CONFIG" ] || { echo "Could not find config.txt under /boot/firmware or /boot" >&2; exit 1; }
   if ! grep -Fxq '# stratux-radar UART5 overlay' "$BOOT_CONFIG"; then
-    grep -Fxq '[all]' "$BOOT_CONFIG" || { echo "Could not find [all] section in $BOOT_CONFIG" >&2; exit 1; }
-    sed -i '/^\[all\]$/i\
-# stratux-radar UART5 overlay\
-[pi4]\
-dtoverlay=uart5' "$BOOT_CONFIG"
+    # append at the end and close with [all], so this works whether or not config.txt already has an [all] section
+    printf '\n# stratux-radar UART5 overlay\n[pi4]\ndtoverlay=uart5\n\n[all]\n' >> "$BOOT_CONFIG"
   fi
 
   # enable sensor UART output
