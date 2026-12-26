@@ -243,7 +243,6 @@ def draw_flighttime(display_control, changed):
 def user_input():
     global flighttime_changed
     global switch_back_mode
-    global g_config
 
     event = get_button_event()
     if event is None:

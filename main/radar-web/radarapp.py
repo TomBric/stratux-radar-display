@@ -40,13 +40,12 @@ import sys
 import os
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 import arguments
-import radarmodes
 import alsaaudio
-import globals
 import subprocess
 import ipaddress
 import asyncio
 import re
+import shlex
 from werkzeug.utils import secure_filename
 import xmltodict
 import ble
@@ -55,8 +54,8 @@ from flask import Flask, render_template, request, flash, redirect, url_for, sen
 from markupsafe import Markup
 from flask_wtf import FlaskForm, CSRFProtect
 from flask_wtf.file import FileField
-from wtforms.validators import DataRequired, Length, Regexp, NumberRange, ValidationError
-from wtforms.fields import *
+from wtforms.validators import Length, Regexp, NumberRange, ValidationError
+from wtforms.fields import FloatField, IntegerField, RadioField, StringField, SubmitField
 from flask_bootstrap import Bootstrap5, SwitchField
 
 RADAR_WEB_VERSION = "1.2"
@@ -100,13 +99,11 @@ class Watchdog:
 
     @staticmethod
     def do_expire():
-        rlog.debug(f'radar-web: watchdog timeout expired! Stopping nginx proxy. ')
-        os.system('sudo systemctl stop nginx')
         rlog.debug('radar-web: watchdog timeout expired! Stopping flask-app. ')
         os.kill(os.getpid(),signal.SIGINT)
 
     def _expire(self):
-        rlog.debug(f'radar-web: watchdog timeout expired! ')
+        rlog.debug('radar-web: watchdog timeout expired! ')
         self.do_expire()
 
     def start(self):
@@ -148,7 +145,9 @@ class DisplayLogForm(FlaskForm):
 class RadarForm(FlaskForm):
 
     connection_mode = RadioField('Connection type',
-                                 choices=[('stratux', 'Stratux WiFi connection'), ('ble', 'Flarm NMEA via BLE')],
+                                 choices=[('stratux', 'Stratux WiFi connection'),
+                                          ('ble', 'Flarm NMEA via BLE'),
+                                          ('standalone', 'standalone without stratux connection')],
                                  default='stratux')
     stratux_ip = StringField('IP address of Stratux', default='192.168.10.1')
     ble_address = StringField('BLE device address', default='', validators=[
@@ -222,6 +221,8 @@ class RadarForm(FlaskForm):
     coi2c0 = SwitchField('Use I2C bus 0 for CO sensor (GPIO 0 and GPIO 1)', default = False)
     no_flighttime = SwitchField('Suppress detection and display of flighttime', default=False)
     advanced_collision_detection = SwitchField('Advanced collision detection', default=False)
+    resoladv = SwitchField('Indicate RA traffic on GPIO5 (low active)', default=False)
+    trafficadv = SwitchField('Indicate TA traffic on GPIO6 (low active)', default=False)
     autorefresh = RadioField('E-paper display autorefresh cycle',
                             choices=[('0', 'no automatic refresh (recommended)'), ('300', 'after 5 mins'),
                                      ('600', 'after 10 mins'),
@@ -230,8 +231,15 @@ class RadarForm(FlaskForm):
 
     #ground-distance options
     groundsensor = SwitchField('Activate ground sensor via UART', default=False)
-    fallback_ground_distance = FloatField('Fallback ground distance [cm]', default=100.0,
-                                          validators=[NumberRange(min=10.0, max=500.0)])
+    ground_distance_mode = RadioField('Ground distance calibration',
+                                      choices=[('measure', 'Measure distance at boot with fallback distance'),
+                                               ('fixed', 'Fixed distance')], default='measure')
+    fallback_ground_distance = FloatField('Fallback ground distance [cm]', default=50.0,
+                                          render_kw={'min': arguments.GROUND_DISTANCE_MIN_CM,
+                                                     'max': arguments.GROUND_DISTANCE_MAX_CM, 'step': 'any'})
+    fixed_ground_distance = FloatField('Fixed ground distance [cm]', default=50.0,
+                                       render_kw={'min': arguments.GROUND_DISTANCE_MIN_CM,
+                                                  'max': arguments.GROUND_DISTANCE_MAX_CM, 'step': 'any'})
     groundbeep = SwitchField('Indicate ground distance via sound', default=False)
     countdown = SwitchField('Indicate ground distance via countdown screen', default=False)
     gearindicate = SwitchField('Speak gear warning (GPIO19)', default=False)
@@ -275,6 +283,23 @@ class RadarForm(FlaskForm):
         except ValueError:
             raise ValidationError('Please enter a valid IP address for Stratux.')
 
+    def validate_fallback_ground_distance(self, field):
+        if self.groundsensor.data and self.ground_distance_mode.data == 'measure':
+            self.validate_ground_distance(field)
+
+    def validate_fixed_ground_distance(self, field):
+        if self.groundsensor.data and self.ground_distance_mode.data == 'fixed':
+            self.validate_ground_distance(field)
+
+    @staticmethod
+    def validate_ground_distance(field):
+        if field.data is None:
+            raise ValidationError('Enter a ground distance in cm.')
+        try:   # same validation as radar.py uses for -fd/-fb, so the form never saves a value radar.py rejects
+            arguments.ground_distance_cm(field.data)
+        except argparse.ArgumentTypeError as error:
+            raise ValidationError(str(error))
+
 
 def cards_and_mixers():  # returns a list of (cardname, mixer) tuples, called from radar_app
     retvalue = []
@@ -283,8 +308,8 @@ def cards_and_mixers():  # returns a list of (cardname, mixer) tuples, called fr
             kwargs = {'cardindex': cardno}
             for m in alsaaudio.mixers(**kwargs):
                 retvalue.append((alsaaudio.card_name(cardno)[0], m))
-    except alsaaudio.ALSAAudioError:
-        rlog.debug(f"ALSAAudioError retrieving cards and mixers ")
+    except alsaaudio.ALSAAudioError as e:
+        rlog.debug(f"ALSAAudioError retrieving cards and mixers: {e}")
     rlog.debug(f"Available Mixers: {retvalue} ")
     return retvalue
 
@@ -323,16 +348,18 @@ def scan_ble_devices():
 
 
 def read_options_in_file(file_path, word):
-    radar_arguments = ''
     try:
         with open(file_path, 'r') as fp:
             for line in fp:
-                if word in line:
+                if not line.lstrip().startswith('#') and word in line:
                     w_index = line.find(word)
                     radar_arguments = line[w_index + len(word):].strip()
-                    if '&' in radar_arguments:
-                        radar_arguments = radar_arguments.split('&')[0].strip()  # ignore & at the end
+                    if radar_arguments.endswith('&'):
+                        radar_arguments = radar_arguments[:-1].rstrip()
                     break
+            else:
+                rlog.error(f'Radar-app: {word} not found in {file_path}')
+                return None
     except FileNotFoundError:
         rlog.debug(f'Radar-app: {file_path} not found!')
         return
@@ -345,11 +372,15 @@ def modify_line_in_file(file_path, word, new_text):    # search word in file and
     try:
         with open(file_path, 'r') as file:
             lines = file.readlines()
+        if not any(not line.lstrip().startswith('#') and word in line for line in lines):
+            rlog.error(f'Radar-app: {word} not found in {file_path}')
+            return False
         with open(file_path, 'w') as file:
             for line in lines:
-                if word in line:
+                if not line.lstrip().startswith('#') and word in line:
                     word_index = line.find(word)
-                    new_line = line[:word_index + len(word)] + " " + new_text + "\n"
+                    suffix = " &" if line.rstrip().endswith('&') else ""
+                    new_line = line[:word_index + len(word)] + " " + new_text + suffix + "\n"
                     file.write(new_line)
                 else:
                     file.write(line)
@@ -401,13 +432,18 @@ def read_arguments(rf):
     radar_ap = argparse.ArgumentParser(description='Stratux options', exit_on_error=False)
     arguments.add(radar_ap)
     try:
-        args = vars(radar_ap.parse_args(options.split()))
-    except (SystemExit, argparse.ArgumentError, argparse.ArgumentTypeError) as e:
+        args = vars(radar_ap.parse_args(shlex.split(options)))
+    except (SystemExit, argparse.ArgumentError, argparse.ArgumentTypeError, ValueError) as e:
         rlog.debug(f'Error parsing radar arguments in "{START_RADAR_FILE}": {type(e)}')
         return
     rf.display.data = args['device']
     rf.stratux_ip.data = args['connect']
-    rf.connection_mode.data = 'ble' if args['ble'] is not None else 'stratux'
+    if args['ble'] is not None:
+        rf.connection_mode.data = 'ble'
+    elif args['nostratux']:
+        rf.connection_mode.data = 'standalone'
+    else:
+        rf.connection_mode.data = 'stratux'
     rf.ble_address.data = '' if args['ble'] is None else args['ble']
     rf.display.data = args['device']
 
@@ -426,8 +462,14 @@ def read_arguments(rf):
     rf.speakdistance.data = args['speakdistance']
     # ground-options
     rf.groundsensor.data = args['grounddistance']
+    fixed_option = args['fixeddistance']
     fallback_option = args['fallback_distance']
-    if isinstance(fallback_option, (int, float)) and fallback_option > 0.0:
+    if fixed_option is not None:
+        rf.ground_distance_mode.data = 'fixed'
+        rf.fixed_ground_distance.data = fixed_option
+    else:
+        rf.ground_distance_mode.data = 'measure'
+    if isinstance(fallback_option, (int, float)) and fallback_option >= 0.0:
         rf.fallback_ground_distance.data = float(fallback_option)
     rf.groundbeep.data = args['groundbeep']
     rf.countdown.data = args['countdown']
@@ -442,6 +484,8 @@ def read_arguments(rf):
     rf.coi2c0.data = args['coi2c0']
     rf.no_flighttime.data = args['noflighttime']
     rf.advanced_collision_detection.data = args['advanced_collision_detection']
+    rf.resoladv.data = args['resoladv']
+    rf.trafficadv.data = args['trafficadv']
     rf.checklist_filename.data = args['checklist']
     if args['refresh'] is not None:
         rf.autorefresh.data = str(args['refresh'])
@@ -460,8 +504,8 @@ def read_app_arguments(rf):
         return
     rlog.debug(f'radarapp_arguments read from "{START_RADAR_FILE}": {options}')
     try:
-        app_args = vars(ap.parse_args(options.split()))
-    except (SystemExit, argparse.ArgumentError, argparse.ArgumentTypeError) as e:
+        app_args = vars(ap.parse_args(shlex.split(options)))
+    except (SystemExit, argparse.ArgumentError, argparse.ArgumentTypeError, ValueError) as e:
         rlog.debug(f'Error parsing radar-app arguments in "{START_RADAR_FILE}": {type(e)}')
         return
     rf.webtimeout.data = str(app_args['timer'])
@@ -469,13 +513,13 @@ def read_app_arguments(rf):
 
 def app_option_string(radarform):
         option = '--stratux' if stratux_mode else ''
-        return f'{option} -t {radarform.webtimeout.data} &'
+        return f'{option} -t {radarform.webtimeout.data}'
 
 def build_mode_string(radarform):
     res = ''
     modestring = ''
     skip_modes = set()
-    if radarform.connection_mode.data == 'ble':
+    if radarform.connection_mode.data != 'stratux':
         skip_modes = {'D', 'S'}
     for i in range(1, MAX_SEQUENCE+1):    # this is a simple enumeration, no sorting
         for (key, value) in modes.items():
@@ -487,12 +531,42 @@ def build_mode_string(radarform):
         res = f' -modes {modestring}'
     return res
 
+def preserved_radar_options(options):
+    # options not managed by the web form are kept. They are re-serialized from the parsed values,
+    # so that every form argparse accepts (abbreviations, attached values like -y50) is handled.
+    parser = argparse.ArgumentParser(exit_on_error=False)
+    arguments.add(parser)
+    args = parser.parse_args(shlex.split(options))
+    result = []
+    for flag, dest in (('-api', 'buttonapi'), ('-sim', 'simulation'), ('-cosim', 'cosimulation')):
+        if getattr(args, dest):
+            result.append(flag)
+    if args.aircraftsim is not None:
+        result.extend(['-airsim', args.aircraftsim])
+    return shlex.join(result)
+
+
 def write_arguments(rf):
+    options = read_options_in_file(START_RADAR_FILE, RADAR_COMMAND)
+    app_options = read_options_in_file(START_RADAR_FILE, RADARAPP_COMMAND)
+    if options is None or app_options is None:
+        return False
+    try:
+        preserved = preserved_radar_options(options)
+        app_tokens = shlex.split(app_options)
+        app_args = ap.parse_args(app_tokens)
+    except (SystemExit, argparse.ArgumentError, ValueError) as e:
+        rlog.error(f'Radar-app: Cannot preserve radar options: {e}')
+        return False
     new_options_app = app_option_string(rf)
+    if any(token.split('=', 1)[0] in ('-v', '--verbose') for token in app_tokens):
+        new_options_app += f' -v {app_args.verbose}'
     rlog.debug(f'New option string for radar web: "{new_options_app}"')
     if modify_line_in_file(START_RADAR_FILE, RADARAPP_COMMAND, new_options_app) is False:
         return False
     new_options = build_option_string(rf)
+    if preserved:
+        new_options += ' ' + preserved
     rlog.debug(f'New option string for radar: "{new_options}"')
     if modify_line_in_file(START_RADAR_FILE, RADAR_COMMAND, new_options) is False:
         return False
@@ -506,6 +580,8 @@ def build_option_string(rf):
         ble_addr = (rf.ble_address.data or '').strip()
         if len(ble_addr) > 0:
             out += f' -ble {ble_addr}'
+    elif rf.connection_mode.data == 'standalone':
+        out += ' --nostratux'
     out += build_mode_string(rf)
     if rf.ground_mode.data is True:
         out += ' -n'
@@ -520,18 +596,17 @@ def build_option_string(rf):
             rf.sound_volume.data = 50
         out += f' -y {rf.sound_volume.data}'
         if rf.all_mixers.data != 'other':
-            out += f' -mx {rf.all_mixers.data}'
+            out += f' -mx {shlex.quote(rf.all_mixers.data)}'
         elif len(rf.mixername.data) > 0:
-            out += f' -mx {rf.mixername.data}'
+            out += f' -mx {shlex.quote(rf.mixername.data)}'
     if rf.speakdistance.data is True:
         out += ' -sd'
     if rf.groundsensor.data is True:
         out += ' -gd'
-        fallback_distance = rf.fallback_ground_distance.data
-        if fallback_distance is None or fallback_distance < 10.0 or fallback_distance > 500.0:
-            fallback_distance = 100.0
-        fallback_distance = float(fallback_distance)
-        out += f' -fb {fallback_distance}'
+        if rf.ground_distance_mode.data == 'fixed':
+            out += f' -fd {rf.fixed_ground_distance.data}'
+        else:
+            out += f' -fb {rf.fallback_ground_distance.data}'
     if rf.groundbeep.data is True:
         out += ' -gb'
     if rf.countdown.data is True:
@@ -552,6 +627,10 @@ def build_option_string(rf):
         out += ' -nf'
     if rf.advanced_collision_detection.data is True:
         out += ' -acd'
+    if rf.resoladv.data is True:
+        out += ' -ra'
+    if rf.trafficadv.data is True:
+        out += ' -ta'
     if rf.checklist.data is True and len(rf.checklist_filename.data) > 0:
         out += f' -chl {secure_filename(rf.checklist_filename.data)}'
     if rf.autorefresh.data != '0':
@@ -580,7 +659,6 @@ local_checklist_filename = ""
 def index():
     global result_message
     global local_checklist_filename
-    global ble_scan_timed_out
 
     watchdog.refresh()
     radar_form = RadarForm(cards_and_mixers(), stratux_mode)
@@ -600,15 +678,16 @@ def index():
         else:
             flash(Markup('No BLE devices found with service FFE0.'), 'warning')
         return render_template('index.html', radar_form=radar_form, on_stratux=stratux_mode)
-    if request.method == 'POST' and radar_form.connection_mode.data == 'ble':
-        ble_address = (radar_form.ble_address.data or '').strip()
-        if len(ble_address) == 0:
-            selected_choice = (radar_form.ble_device_choice.data or '').strip()
-            known_choices = radar_form.ble_device_choice.choices or []
-            is_known_choice = any(len(choice) > 0 and choice[0] == selected_choice for choice in known_choices)
-            if is_known_choice and BLE_ADDRESS_RE.fullmatch(selected_choice):
-                radar_form.ble_address.data = selected_choice
-        # In BLE mode these fields are disabled in the browser and therefore not posted.
+    if request.method == 'POST' and radar_form.connection_mode.data != 'stratux':
+        if radar_form.connection_mode.data == 'ble':
+            ble_address = (radar_form.ble_address.data or '').strip()
+            if len(ble_address) == 0:
+                selected_choice = (radar_form.ble_device_choice.data or '').strip()
+                known_choices = radar_form.ble_device_choice.choices or []
+                is_known_choice = any(len(choice) > 0 and choice[0] == selected_choice for choice in known_choices)
+                if is_known_choice and BLE_ADDRESS_RE.fullmatch(selected_choice):
+                    radar_form.ble_address.data = selected_choice
+        # These fields are disabled in the browser for non-Stratux modes.
         # Keep deterministic values so NumberRange validators do not fail on None.
         if radar_form.status_seq.data is None:
             radar_form.status_seq.data = 1
@@ -618,9 +697,10 @@ def index():
     if is_valid_submit is not True:   # GET request or validation errors
         if request.method == 'POST':
             rlog.debug(f'index(): form validation failed: {radar_form.errors}')
-        read_arguments(radar_form)  # in case of errors reading arguments, default is taken
-        read_app_arguments(radar_form)  # in case of errors reading arguments, default is taken
-        update_ble_device_choices(radar_form)
+        else:
+            read_arguments(radar_form)
+            read_app_arguments(radar_form)
+            update_ble_device_choices(radar_form)
         rlog.debug(f'index() after read_arguments: stratux-ip is {radar_form.stratux_ip.data}')
     else:
         rlog.debug(f'index() in else for POST: stratux-ip is {radar_form.stratux_ip.data}')
@@ -632,7 +712,7 @@ def index():
             read_arguments(radar_form)  # reread arguments to get sequence nice
             read_app_arguments(radar_form)
             restart_radar()
-            result_message = f'Rebooting Radar. Please wait ...'
+            result_message = 'Rebooting Radar. Please wait ...'
             return redirect(url_for('result'))
         elif radar_form.save.data is True:
             if write_arguments(radar_form) is False:
@@ -667,11 +747,11 @@ def validate_uploaded_xml(xml_string):
         rlog.debug(f'Parsing of xml-checklist failed with error <{str(e)}>. File not uploaded!')
         return "File not uploaded! XML errors in file: " + str(e)
     try:
-        tmp = xml_dict['ALL_CHECKLISTS']['CHECKLIST']
+        xml_dict['ALL_CHECKLISTS']['CHECKLIST']
     except KeyError:
         rlog.debug("Checklist - KeyError understanding dict from xml")
         return("KeyError parsing XML. File not uploaded!")
-    rlog.debug(f'Checklist - XML parsed')
+    rlog.debug('Checklist - XML parsed')
     return None
 
 @app.route('/checklist', methods=['GET', 'POST'])
@@ -702,17 +782,17 @@ def checklist():
                 flash(Markup(f'Checklist successully uploaded to {secure_filename(cf.filename.data)}'), 'success')
                 return redirect(url_for('checklist'))
             except FileNotFoundError:
-                flash(Markup(f'File not found!'), 'error')
+                flash(Markup(f'File not found: {os.path.basename(xml_file)}'), 'error')
                 return redirect(url_for('checklist'))
             except PermissionError:
-                flash(Markup(f'Permission Error!'), 'error')
+                flash(Markup(f'Permission Error: {os.path.basename(xml_file)}'), 'error')
                 return redirect(url_for('checklist'))
             except Exception as e:
                 # Allgemeine Ausnahmebehandlung
                 flash(Markup(f'File Error: {e} '), 'error')
                 return redirect(url_for('checklist'))
         else:
-            flash(Markup(f'No file provided!'), 'error')
+            flash(Markup('No file provided!'), 'error')
             return redirect(url_for('checklist'))
     return render_template('checklist.html', checklist_form = cf)
 
@@ -765,11 +845,10 @@ if __name__ == '__main__':
     if shutdown_timer > 0:  # if zero: set no timeout
         watchdog.start()
     if shutdown_timer < 0:
-        rlog.debug(f"radar-web: not starting")
+        rlog.debug("radar-web: not starting")
         watchdog.do_expire()   # do not start at all, terminate nginx and this process
 
-    rlog.debug(f"radar-web: sudo systemctl start nginx")
+    rlog.debug("radar-web: sudo systemctl start nginx")
     os.system('sudo systemctl start nginx')  # just in case it has been stopped before
-    rlog.debug(f"radar-web: starting flask app")
+    rlog.debug("radar-web: starting flask app")
     app.run(debug=False)
-

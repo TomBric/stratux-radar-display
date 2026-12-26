@@ -93,7 +93,8 @@ countdown_screen = False  # True if countdown screen is to be shown (option -cd)
 gear_indication = False  # True if gear indication is active (option -gi) and GPIO could be activated
 distance_sensor: Any = None
 zero_distance: float = 0.0  # distance of sensor when aircraft is on ground
-fallback_zero_distance_mm: float = 0.0  # fallback distance in mm provided via -fb <cm>; 0.0 means disabled
+fallback_zero_distance_mm: float | None = None  # fallback distance in mm provided via -fb <cm>
+fixed_zero_distance_mm: float | None = None  # fixed distance in mm provided via -fd <cm>
 value_debug_level = 0  # set during init
 simulation_mode = False  # set during init
 # statistics for calculating values
@@ -179,10 +180,7 @@ class LidarSensor:   # Implementation for TFMini-Plus Lidar or TF02 Pro Lidar Se
         
         for device in devices:
             try:
-                # try to open the serial port to check if it's available
-                test_ser = serial.Serial(device, 115200, timeout=1)
-                test_ser.close()
-                # tf we can open it, use this device
+                # if we can open it, use this device
                 self.ser = serial.Serial(device, 115200)     # Lidar module has 115200 baud
                 self.ser.flushInput()
                 if not self.ser.isOpen():
@@ -234,9 +232,9 @@ class LidarSensor:   # Implementation for TFMini-Plus Lidar or TF02 Pro Lidar Se
                 self.celsius =  self.celsius / 8 - 256
                 rlog.log(value_debug_level, f"Lidar-Sensor: Distance {self.distance} Strength {self.strength} Celsius {self.celsius}")
             else:
-                 rlog.debug(f"Lidar-Sensor: Invalid checksum")
+                 rlog.debug("Lidar-Sensor: Invalid checksum")
         else:
-              rlog.debug(f"Lidar-Sensor: Error less bytes read than expected")
+              rlog.debug(f"Lidar-Sensor: Error less bytes read than expected ({len(result)} of {self.lidar_bytes})")
 
     def close(self):
         if self.ser is not None:
@@ -263,7 +261,10 @@ def reset_values():
     fly_status = 0
 
     if ground_distance_active:
-        if simulation_mode:
+        if fixed_zero_distance_mm is not None:
+            zero_distance = fixed_zero_distance_mm
+            rlog.debug('Ground Zero Distance remains fixed at: {0:5.2f} cm'.format(zero_distance / 10))
+        elif simulation_mode:
             zero_distance = 0.0
             rlog.debug('Simulation Mode: Ground Zero Distance reset to: {0:5.2f} cm'.format(zero_distance / 10))
         else:
@@ -275,16 +276,15 @@ def reset_values():
             if new_zero_distance > 0:
                 zero_distance = float(new_zero_distance)
                 rlog.debug('Ground Zero Distance reset to: {0:5.2f} cm'.format(zero_distance / 10))
-            elif fallback_zero_distance_mm > 0.0:
-                fallback_value_mm = float(fallback_zero_distance_mm)
-                zero_distance = fallback_value_mm
-                rlog.debug('Ground Zero Distance reset fallback from -gd: {0:5.2f} cm'.format(zero_distance / 10))
+            elif fallback_zero_distance_mm is not None:
+                zero_distance = fallback_zero_distance_mm
+                rlog.debug('Ground Zero Distance reset fallback from -fb: {0:5.2f} cm'.format(zero_distance / 10))
             else:
                 rlog.debug('Error resetting gound zero distance')
 
 
 def init(activate, stat_file, debug_level, distance_indication, countdown, gear_ind, situation, sim_mode,
-         fallback_distance_cm: float = 0.0):
+         fallback_distance_cm: float | None = None, fixed_distance_cm: float | None = None):
     global ground_distance_active
     global indicate_distance
     global countdown_screen
@@ -296,6 +296,7 @@ def init(activate, stat_file, debug_level, distance_indication, countdown, gear_
     global saved_statistics
     global gear_indication
     global fallback_zero_distance_mm
+    global fixed_zero_distance_mm
 
     # ground_distance_active: sensor is activated with -gd and is running
     # simulation_mode: simulation mode is activated with -sim
@@ -307,10 +308,13 @@ def init(activate, stat_file, debug_level, distance_indication, countdown, gear_
     value_debug_level = debug_level
     saved_statistics = stat_file
     global_situation = situation  # to be able to read and store situation info
-    if isinstance(fallback_distance_cm, (int, float)) and fallback_distance_cm > 0.0:
+    if fallback_distance_cm is not None and fallback_distance_cm >= 0.0:
         fallback_zero_distance_mm = float(fallback_distance_cm) * 10.0
     else:
-        fallback_zero_distance_mm = 0.0
+        fallback_zero_distance_mm = None
+    fixed_zero_distance_mm = float(fixed_distance_cm) * 10.0 if fixed_distance_cm is not None else None
+    if fixed_zero_distance_mm is not None:
+        zero_distance = fixed_zero_distance_mm
 
     if gear_ind:
         gear_indication = radarbuttons.init_gear_indicator()
@@ -370,6 +374,7 @@ def delete_stats():
     try:
         if os.path.exists(saved_statistics):
             os.remove(saved_statistics)
+            _fsync_directory(saved_statistics)  # make deletion persistent before power may be cut
             rlog.debug("Grounddistance: Statistics deleted")
         else:
             rlog.debug(f"Grounddistance: Statistics file {saved_statistics} does not exist")
@@ -379,15 +384,41 @@ def delete_stats():
         rlog.debug(f"Grounddistance: Error {e} deleting {saved_statistics}")
 
 
+def _fsync_directory(path):
+    # make a newly created directory entry persistent (needed after file creation on ext4)
+    try:
+        dir_fd = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)
+    except OSError:
+        return      # not supported (e.g. Windows), nothing to do
+    try:
+        os.fsync(dir_fd)
+    except OSError:
+        pass
+    finally:
+        os.close(dir_fd)
+
+
 def write_stats():
+    # The system is usually switched off by cutting power, not by a shutdown. So every record is
+    # written as one complete line and forced to the sd card with fsync. If the last write was
+    # interrupted by a power cut (incomplete line or zero-filled tail), a newline is inserted first,
+    # so that the new record starts on its own line and read_stats() can skip the damaged one.
     try:
         ser = _to_serializable(calculate_output_values())
         outstr = json.dumps(ser)
-        with open(saved_statistics, 'at') as out:
-            rlog.debug("Grounddistance: Writing statistics " + outstr)
-            out.write(outstr + '\n')  # Add newline after each JSON object
-            out.flush()  # Ensure data is written to disk immediately
-            # File is automatically closed when exiting the with block
+        rlog.debug("Grounddistance: Writing statistics " + outstr)
+        data = (outstr + '\n').encode('utf-8')
+        new_file = not os.path.exists(saved_statistics)
+        with open(saved_statistics, 'ab+') as out:
+            if out.tell() > 0:
+                out.seek(-1, os.SEEK_END)
+                if out.read(1) != b'\n':
+                    data = b'\n' + data     # terminate damaged last line
+            out.write(data)   # in append mode, writes always go to the end of the file
+            out.flush()
+            os.fsync(out.fileno())  # ensure data is on the sd card before power may be cut
+        if new_file:
+            _fsync_directory(saved_statistics)
         rlog.debug(f"Grounddistance: Statistics successfully written to {saved_statistics}")
     except (OSError, IOError, ValueError) as e:
         rlog.debug("Grounddistance: Error " + str(e) + " writing " + saved_statistics)
@@ -402,23 +433,33 @@ def read_stats(stats_file=None):   # returns a list of all written stats
         if stats_file is None:
             return []    # groundsensor not initialized, return empty
     try:
-        with open(stats_file, 'rt') as f:
-            # Read and parse each line as a separate JSON object
+        # errors='replace': bytes damaged by a power cut must not raise UnicodeDecodeError
+        with open(stats_file, 'rt', encoding='utf-8', errors='replace') as f:
+            # Read and parse each line as a separate JSON object.
+            # A line damaged by a power cut is skipped, all other records are kept.
             stats = []
-            for line in f:
-                line = line.strip()
-                if line:  # Skip empty lines
-                    raw = json.loads(line)
-                    indict = _from_serializable(raw)
-                    rlog.debug("Grounddistance: Read statistics " + indict.__str__())
-                    stats.append(indict)
-            rlog.debug(f"Grounddistance: Read {len(stats)} statistics records")
+            skipped = 0
+            for line_number, line in enumerate(f, 1):
+                line = line.strip().strip('\x00')   # power cut can leave zero-filled blocks
+                if not line:  # Skip empty lines
+                    continue
+                try:
+                    indict = _from_serializable(json.loads(line))
+                except (ValueError, TypeError) as e:   # JSONDecodeError is a ValueError, as is a bad datetime
+                    skipped += 1
+                    rlog.debug(f"Grounddistance: Skipping damaged statistics line {line_number} "
+                               f"in {stats_file}: {str(e)}")
+                    continue
+                if not isinstance(indict, dict):
+                    skipped += 1
+                    rlog.debug(f"Grounddistance: Skipping invalid statistics line {line_number} in {stats_file}")
+                    continue
+                rlog.debug("Grounddistance: Read statistics " + indict.__str__())
+                stats.append(indict)
+            rlog.debug(f"Grounddistance: Read {len(stats)} statistics records, skipped {skipped} damaged lines")
             return stats
     except FileNotFoundError:
         rlog.debug(f"Grounddistance: Statistics file {stats_file} not found")
-        return []
-    except json.JSONDecodeError as e:
-        rlog.debug(f"Grounddistance: Error decoding JSON from {stats_file}: {str(e)}")
         return []
     except (OSError, IOError) as e:
         rlog.debug(f"Grounddistance: Error reading {stats_file}: {str(e)}")
@@ -558,7 +599,7 @@ def check_countdown_screen():   # check whether countdown screen is to be displa
             trigger_timestamp = now
         elif now - trigger_timestamp > countdown_switch_delta:
             trigger_timestamp = None
-            rlog.debug(f"Timedelta to switch back reached. ")
+            rlog.debug("Timedelta to switch back reached. ")
             stop_countdown_screen()
     else:   # g_distance_valid, reset trigger_timestamp
         trigger_timestamp = None
@@ -626,7 +667,6 @@ def calculate_output_values():  # return output lines
 
 
 def evaluate_statistics(latest_stat):   # called via store_statistics by ground reader
-    global statistics
     global fly_status
     global runup_situation
     global start_situation
@@ -729,13 +769,23 @@ def store_statistics(sit):   # called from read_ground_sensor
         evaluate_statistics(stat_value)
 
 
+FIRST_FRAME_WAIT_STEPS = 50    # wait max. 50 * 20 ms = 1 s for the first lidar frame
+FIRST_FRAME_STEP_TIME = 0.02
+
+
 async def read_ground_sensor():
     global zero_distance
 
     if ground_distance_active:
         rlog.debug("Ground distance reader active ...")
         sensor = distance_sensor
-        if not simulation_mode and sensor is not None:
+        if fixed_zero_distance_mm is not None:
+            new_zero_distance = fixed_zero_distance_mm
+        elif not simulation_mode and sensor is not None:
+            for _ in range(FIRST_FRAME_WAIT_STEPS):   # wait for the first sensor frame instead of failing instantly
+                if sensor.ser.inWaiting() >= sensor.lidar_bytes:
+                    break
+                await asyncio.sleep(FIRST_FRAME_STEP_TIME)
             sensor.calc_distance()
             new_zero_distance = sensor.last_distance()  # distance in mm this is zero
         elif simulation_mode:
@@ -743,13 +793,15 @@ async def read_ground_sensor():
         else:
             rlog.debug('Grounddistance: Sensor not initialized, cannot determine zero distance')
             new_zero_distance = 0.0
-        if new_zero_distance > 0:
+        if fixed_zero_distance_mm is not None or new_zero_distance > 0:
             zero_distance = float(new_zero_distance)  # distance in mm this is zero
-            rlog.debug('Ground Zero Distance: {0:5.2f} cm'.format(zero_distance / 10))
-        elif fallback_zero_distance_mm > 0.0:
-            fallback_value_mm = float(fallback_zero_distance_mm)
-            zero_distance = fallback_value_mm
-            rlog.debug('Ground Zero Distance fallback from -gd: {0:5.2f} cm'.format(zero_distance / 10))
+            if fixed_zero_distance_mm is not None:
+                rlog.debug('Fixed Ground Zero Distance: {0:5.2f} cm'.format(zero_distance / 10))
+            else:
+                rlog.debug('Ground Zero Distance: {0:5.2f} cm'.format(zero_distance / 10))
+        elif fallback_zero_distance_mm is not None:
+            zero_distance = fallback_zero_distance_mm
+            rlog.debug('Ground Zero Distance fallback from -fb: {0:5.2f} cm'.format(zero_distance / 10))
         else:
             rlog.debug('Ground Zero Distance: Error reading ground distance, not set')
         try:
@@ -808,5 +860,3 @@ def user_input():
     if is_right_long(event):
         return Modes.REFRESH_COUNTDOWN_DISTANCE, False
     return Modes.COUNTDOWN_DISTANCE, False  # no mode change for any other interaction
-
-

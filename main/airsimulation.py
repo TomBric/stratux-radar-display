@@ -49,7 +49,7 @@ last_situation_msg = None
 REPEAT_SITUATION_TIME = 2.0     # time in seconds after which the last situation message is repeated
 
 async def sim_handler(aircraft_sim_file, new_traffic_func, new_situation_func):
-    global simulation_file, simulation_lines, current_line_index, last_event_time, last_situation_time, last_situation_msg
+    global simulation_lines, current_line_index, last_event_time, last_situation_msg
 
     await asyncio.sleep(1)  # first wait for the radar to be initialized
     if aircraft_sim_file is None:

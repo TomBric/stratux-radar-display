@@ -31,7 +31,34 @@ apt install git python3-pip -y
 # no sound or bluetooth on stratux
 # apt install pipewire pipewire-audio pipewire-alsa libspa-0.2-bluetooth libttspico-utils
 apt install pipewire pipewire-audio pipewire-alsa libspa-0.2-bluetooth python3-alsaaudio libttspico-utils -y
-apt install python3-websockets python3-xmltodict python3-pydbus python3-luma.oled python3-pip python3-pygame python3-numpy python3-scipy python3-gpiozero -y
+
+# handle initram error during build, can be removed late, if stratux image is ok
+python_packages=(python3-websockets python3-xmltodict python3-pydbus python3-luma.oled python3-pip python3-pygame python3-numpy python3-scipy python3-gpiozero)
+apt_log=$(mktemp)
+trap 'rm -f -- "$apt_log"' EXIT
+if apt install "${python_packages[@]}" -y 2>&1 | tee "$apt_log"; then
+  rm -f -- "$apt_log"
+  trap - EXIT
+else
+  pipeline_status=("${PIPESTATUS[@]}")
+  if [ "${pipeline_status[1]}" -ne 0 ] || ! grep -Fq 'mkinitramfs: failed to determine device for /' "$apt_log"; then
+    echo "Package installation failed; no applicable initramfs workaround found." >&2
+    exit 1
+  fi
+
+  initramfs_config=/etc/initramfs-tools/conf.d/zz-stratux-radar-modules.conf
+  if [ -e "$initramfs_config" ]; then
+    echo "Refusing to overwrite existing $initramfs_config." >&2
+    exit 1
+  fi
+  echo "Root device detection failed; retrying with MODULES=most." >&2
+  printf 'MODULES=most\n' > "$initramfs_config"
+  dpkg --configure -a
+  apt install "${python_packages[@]}" -y
+  rm -f -- "$apt_log"
+  trap - EXIT
+fi
+
 su pi -c "pip3 install  ADS1x15-ADC --break-system-packages"
 su pi -c "pip3 install bayesian-filters --break-system-packages"
 su pi -c "pip3 install bleak --break-system-packages"
@@ -51,6 +78,15 @@ su pi -c "mkdir -p /home/pi/.config/systemd/user/default.target.wants"
 su pi -c "ln -f -s /home/pi/.config/systemd/user/autostart-radar.service /home/pi/.config/systemd/user/default.target.wants/autostart-radar.service"
 
 if [ "$UART" = true ]; then
+  # modify config.txt to enable UART5 for GroundSensor if running on a pi4, so TX is on PIN #33 on pi4, see wiki
+  BOOT_CONFIG=/boot/firmware/config.txt
+  [ -f "$BOOT_CONFIG" ] || BOOT_CONFIG=/boot/config.txt
+  [ -f "$BOOT_CONFIG" ] || { echo "Could not find config.txt under /boot/firmware or /boot" >&2; exit 1; }
+  if ! grep -Fxq '# stratux-radar UART5 overlay' "$BOOT_CONFIG"; then
+    # append at the end and close with [all], so this works whether or not config.txt already has an [all] section
+    printf '\n# stratux-radar UART5 overlay\n[pi4]\ndtoverlay=uart5\n\n[all]\n' >> "$BOOT_CONFIG"
+  fi
+
   # enable sensor UART output
   # for groundsensor, disable ssh over serial cause it is needed for the sensor
   # disable ssh over serial otherwise

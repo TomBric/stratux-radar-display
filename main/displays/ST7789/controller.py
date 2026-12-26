@@ -177,7 +177,7 @@ class ST7789(dcommon.GenericDisplay):
     def clear(self):
         self.draw.rectangle((0, 0, self.sizex - 1, self.sizey - 1), fill=self.BG_COLOR)
 
-    def startup(self, version, target_ip, seconds):
+    def startup(self, version, target_ip):   # draws startup screen, no waiting (done in radar.py)
         logopath = Path(__file__).resolve().parent / 'stratux-logo-128x128.bmp'
         logo = Image.open(logopath)
         self.draw.rectangle((0, 0, self.sizex-1, self.sizey-1), fill=self.BG_COLOR)
@@ -186,7 +186,6 @@ class ST7789(dcommon.GenericDisplay):
         self.centered_text(self.sizey - 2*self.VERYLARGE, "Radar "+version, self.VERYLARGE, color=self.TEXT_COLOR)
         self.centered_text(self.sizey - 10 - self.SMALL, "Connecting to " + target_ip, self.SMALL, color=self.TEXT_COLOR)
         self.display()
-        time.sleep(seconds)
 
 
     def situation(self, connected, gpsconnected, ownalt, course, rrange, altdifference, bt_devices, sound_active,
@@ -263,12 +262,12 @@ class ST7789(dcommon.GenericDisplay):
         gm_size = self.sizey
         self.meter(current, -3, 5, 110, 430, gm_size, self.sizey//2, self.sizey//2, 1, 0.25,
                    "G-Force", None)
-        self.draw.text((self.zerox + 40, self.sizey//2-self.SMALL), f"max:", font=self.fonts[self.SMALL], fill="magenta")
+        self.draw.text((self.zerox + 40, self.sizey//2-self.SMALL), "max:", font=self.fonts[self.SMALL], fill="magenta")
         self.draw.text((self.zerox + 90, self.sizey // 2 - self.SMALL), f"{maxg:+1.2f}", font=self.fonts[self.SMALL],
                        fill="magenta")
         if error_message:
             self.centered_text(77, error_message, self.LARGE, color="red")
-        self.draw.text((self.zerox + 40, self.sizey//2), f"min:", font=self.fonts[self.SMALL], fill="magenta")
+        self.draw.text((self.zerox + 40, self.sizey//2), "min:", font=self.fonts[self.SMALL], fill="magenta")
         self.draw.text((self.zerox + 90, self.sizey//2), f"{ming:+1.2f}", font=self.fonts[self.SMALL], fill="magenta")
         self.bottom_line("", "                   Mode", "Reset")
 
@@ -390,7 +389,7 @@ class ST7789(dcommon.GenericDisplay):
             if index >= 0:
                 self.centered_text(0, f"Start-/Land #{index + 1}", self.SMALL)
             else:
-                self.centered_text(0, f"No Start-/Land Data", self.SMALL)
+                self.centered_text(0, "No Start-/Land Data", self.SMALL)
         offset = 5
         # Strict type check for start_time
         st_val = values.get('start_time')

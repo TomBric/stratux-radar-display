@@ -33,7 +33,6 @@
 
 from globals import Modes
 import radarmodes
-import requests
 from globals import rlog
 from button_input import get_button_event, is_middle, is_left_long, is_right_long, is_right_short, is_left_short
 
@@ -85,6 +84,10 @@ def draw_ahrs(display_control, connected, was_changed, pitch, roll, heading, sli
 
 def zero_drift():
     rlog.debug("Zero drift calibration initiated by button press!")
+    if not calibrate_url:
+        return
+    import requests
+
     try:
         requests.post(calibrate_url, timeout=REQUEST_TIMEOUT)
     except requests.exceptions.RequestException as e:
@@ -93,6 +96,10 @@ def zero_drift():
 
 def set_level():
     rlog.debug("Levelling initiated by button press!")
+    if not cage_url:
+        return
+    import requests
+
     try:
         requests.post(cage_url, timeout=REQUEST_TIMEOUT)
     except requests.exceptions.RequestException as e:
