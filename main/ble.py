@@ -145,7 +145,8 @@ def check_nmea_checksum(data, provided_checksum):
     return calculated_hex == provided_checksum.upper()
 
 
-def gen_traffic_msg(icao_addr, id_type, latitude, longitude, altitude, track, speed, vspeed, tail, position_valid, distance_estimated):
+def gen_traffic_msg(icao_addr, id_type, latitude, longitude, altitude, track, speed, vspeed, tail, position_valid, distance_estimated,
+                    last_source=TRAFFIC_SOURCE_OGN):
      # Create a traffic_msg dictionary with parsed aircraft data
      return {
          'Icao_addr': icao_addr,
@@ -160,7 +161,7 @@ def gen_traffic_msg(icao_addr, id_type, latitude, longitude, altitude, track, sp
          'Position_valid': position_valid,
          'Age': 0,          # always set to 0, we are generating the traffic message right now
          'AgeLastAlt': 0,   # always set to 0, we are generating the traffic message right now
-         'Last_source': TRAFFIC_SOURCE_OGN,  # this ble module only handles OGN traffic, so we set the source to OGN
+         'Last_source': last_source,   # OGN, or 1090ES for mode-s targets without position
          'Tail': tail,
          'DistanceEstimated': distance_estimated
      }
@@ -188,7 +189,7 @@ def parse_PFLAA(fields):
     # Fields description:
     #   [1] AlarmLevel  : 0=no alarm, 1=low, 2=important, 3=urgent
     #   [2] RelativeNorth: distance north of own position in meters (negative = south)
-    #   [3] RelativeEast : distance east  of own position in meters (negative = west)
+    #   [3] RelativeEast : distance east  of own position in meters (negative = west), empty for mode-s targets
     #   [4] RelativeVert : altitude difference in meters             (negative = below)
     #   [5] IDType       : 1=Random, 2=ICAO, 3=FLARM
     #   [6] ID           : hex aircraft address (ICAO or FLARM ID)
@@ -210,7 +211,8 @@ def parse_PFLAA(fields):
             rlog.debug(f"NMEA: Incomplete own situation for PFLAA parsing: {own_situation}")
             return None
         rel_north = float(fields[2])                          # meters, north positive
-        rel_east  = float(fields[3])                          # meters, east  positive
+        mode_s_only = not fields[3].strip()                   # see below
+        rel_east  = 0.0 if mode_s_only else float(fields[3])  # meters, east  positive
         rel_vertical = float(fields[4])
         addr_type = int(fields[5])
         if addr_type == 2:     # stratux uses GDL90 format for this, so only ICAO or self assigned addresses here
@@ -227,13 +229,15 @@ def parse_PFLAA(fields):
 
         # special case in new flarm interface: if relative_north is given and relative_east is empty
         # it means mode-s target only and relative_north is the estimated distance
-        if rel_north != 0.0 and rel_east == 0.0:
-            rlog.debug(f"NMEA: PFLAA mode-s target only, ignoring: {fields}")
-            d_estimated = rel_north
+        # relative_east = 0 is a normal target exactly north or south
+        if mode_s_only:
+            d_estimated = abs(rel_north)
             p_valid = False
+            source = TRAFFIC_SOURCE_1090ES   # radar.py uses the estimated distance only for this source
         else:
             p_valid = True
             d_estimated = 0.0
+            source = TRAFFIC_SOURCE_OGN
 
         # Convert relative offsets to absolute WGS-84 coordinates
         own_lat = float(own_situation['latitude'])
@@ -249,7 +253,7 @@ def parse_PFLAA(fields):
         tail = lookup_ogn_tail_number(icao_addr_str) or icao_addr_str
         msg = gen_traffic_msg(icao_addr=icao_addr, id_type=id_type, latitude=lat, longitude=lon, altitude=altitude_ft,
             track=track, speed=speed_knots, vspeed=vspeed_ftmin,tail=tail, position_valid=p_valid,
-            distance_estimated=d_estimated)
+            distance_estimated=d_estimated, last_source=source)
         rlog.debug(f"NMEA: Parsed PFLAA traffic message: {msg}")
         return msg
 
