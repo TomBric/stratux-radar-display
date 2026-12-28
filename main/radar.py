@@ -151,8 +151,9 @@ Globals.refresh = True
 situation = {'was_changed': True, 'last_update': 0.0, 'connected': False, 'gps_active': False, 'course': 0,
              'own_altitude': -99.0, 'latitude': 0.0, 'longitude': 0.0, 'RadarRange': 5, 'RadarLimits': 10000,
              'gps_quality': 0, 'gps_h_accuracy': 20000, 'gps_v_accuracy': 20000, 'gps_speed': -100.0, 'gps_altitude': -99.0,
-             'vertical_speed': 0.0, 'baro_valid': False, 'g_distance_valid': False,
+             'vertical_speed': 0.0, 'climb_rate': 0.0, 'baro_valid': False, 'g_distance_valid': False,
              'g_distance': grounddistance.INVALID_GDISTANCE}
+derived_climb_rate = collisiondetect.ClimbRate()
 vertical_max = 0.0  # max value for vertical speed
 vertical_min = 0.0  # min valud for vertical spee
 
@@ -432,9 +433,7 @@ def update_collision_indication():   # set gpio outputs for RA/TA as long as any
 
 
 def collision_detection(ac, traffic, mode_s=False):
-    # mode-s advanced detection needs the kalman filter libraries: until they are preloaded in the background
-    # (during startup, takes some seconds on a pi), mode-s traffic is checked with the simple detection
-    if args['advanced_collision_detection'] and (not mode_s or collisiondetect.filters_ready):
+    if args['advanced_collision_detection']:
         advanced_collision_detection(ac, traffic, mode_s)
     else:
         simple_collision_detection(ac, traffic, mode_s)
@@ -645,6 +644,20 @@ def update_field_if_changed(target_dict, field_name, new_value, changed_flag_dic
     return False
 
 
+def update_climb_rate(sit):
+    # own climb rate for the collision detection, situation['vertical_speed'] is only valid with a baro sensor
+    source = sit['BaroSourceType']
+    if source == 1 or source == 2:     # BMP280 or OGN device measure it
+        derived_climb_rate.reset()
+        situation['climb_rate'] = sit['BaroVerticalSpeed']
+    elif source == 0 and not situation['gps_active']:    # no altitude at all
+        derived_climb_rate.reset()
+        situation['climb_rate'] = 0.0
+    else:   # NMEA device (=3) and ADSB estimation (=4) only have an altitude, no baro (=0): use GPS altitude
+        altitude = sit['GPSAltitudeMSL'] if source == 0 else sit['BaroPressureAltitude']
+        situation['climb_rate'] = derived_climb_rate.update(altitude, time.monotonic())
+
+
 def new_situation(json_str):
     global vertical_max
     global vertical_min
@@ -701,6 +714,7 @@ def new_situation(json_str):
                 situation['was_changed'] = True
                 vertical_max = 0  # invalidate min/max
                 vertical_min = 0
+        update_climb_rate(sit)
         # set system time if not synchronized properly
         if situation['gps_active']:
             if sit['GPSLastFixLocalTime'].split('.')[0] == sit['GPSLastGPSTimeStratuxTime'].split('.')[0]:
@@ -921,11 +935,7 @@ async def display_and_cutoff():
         else:
             startup_host = f"BLE-{ble_address}"
         display_control.startup(RADAR_VERSION, startup_host)
-        startup_begin = time.monotonic()
-        if args['advanced_collision_detection']:
-            # load scipy based kalman filters in a thread while the startup screen is shown, not in the event loop
-            await asyncio.to_thread(collisiondetect.preload_filters)
-        await asyncio.sleep(max(0.0, STARTUP_SCREEN_TIME - (time.monotonic() - startup_begin)))
+        await asyncio.sleep(STARTUP_SCREEN_TIME)
 
         last_pass = time.monotonic()   # end of the previous pass, to measure event loop lag
         while True:

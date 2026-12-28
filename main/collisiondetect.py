@@ -32,7 +32,6 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE
 
 import math
-import importlib
 from globals import rlog, AIRCRAFT_DEBUG
 import time
 
@@ -214,7 +213,7 @@ def calc_tcas_state(traffic, situation, gps_distance):
         'alt_ft': situation['own_altitude'],
         'track_deg': situation['course'],
         'gs_kt': situation['gps_speed'],
-        'vs_fpm': situation['vertical_speed']
+        'vs_fpm': own_climb_rate(situation)
     }
     traffic = {
         'lat': traffic['Lat'],
@@ -248,133 +247,148 @@ def tcas_to_prio(tcas_state):
 # mode-s only targets, distance estimation and tau calculation
 # horizontal distance estimation uses a time based kalman filter. Additionally it is "gated" to ignore outliers
 
-filters_ready = False   # set by preload_filters() once numpy and bayesian_filters are completely imported
+
+class KalmanFilter1D:
+    # Kalman filter for one measured value and its rate of change (constant velocity model).
+    # These are the usual matrix equations written out for F = [[1, dt], [0, 1]], H = [1, 0] and the covariance matrix
+    # P = [[p00, p01], [p01, p11]], so numpy and a filter library are not necessary.
+    def __init__(self, value, p, r):
+        self.value = value
+        self.rate = 0.0     # change of value per second
+        self.p00 = p
+        self.p01 = 0.0
+        self.p11 = p
+        self.r = r          # measurement noise (variance)
+
+    def expected(self, dt):    # expected value after dt seconds, does not change the filter
+        return self.value + self.rate * dt
+
+    def step(self, measurement, dt, q):    # predict dt seconds with process noise q, then update with the measurement
+        dt2 = dt * dt
+        # predict
+        value = self.expected(dt)
+        p11 = self.p11 + q * dt2
+        p01 = self.p01 + dt * self.p11 + q * dt2 * dt / 2
+        p00 = self.p00 + dt * (2 * self.p01 + dt * self.p11) + q * dt2 * dt2 / 4
+        # update
+        s = p00 + self.r
+        k_value = p00 / s
+        k_rate = p01 / s
+        residual = measurement - value
+        self.value = value + k_value * residual
+        self.rate += k_rate * residual
+        self.p00 = k_value * self.r
+        self.p01 = k_rate * self.r
+        self.p11 = p11 - k_rate * p01
 
 
-def preload_filters():
-    global filters_ready
-    # importing bayesian_filters pulls in scipy, which takes more than a second on a raspberry pi.
-    # called once in a background thread during startup, so the first mode-s aircraft does not block the event loop.
-    # the local imports in the filter functions are then only lookups in sys.modules
-    start = time.monotonic()
-    try:
-        importlib.import_module('numpy')
-        importlib.import_module('bayesian_filters.kalman')
-    except ImportError as e:   # must not stop the caller, error shows up again when a filter is set up
-        rlog.debug(f"Collision detection: Could not preload Kalman filter libraries: {e}")
-        return
-    filters_ready = True   # set only after the import finished, so the event loop never waits for the import lock
-    rlog.debug(f"Collision detection: Kalman filter libraries loaded in {time.monotonic() - start:.1f} seconds")
+FILTER_MAX_GAP = 60.0    # seconds, start again if there was no measurement for a longer time
+MIN_ALT_INTERVAL = 0.1   # seconds, altitudes with nearly the same timestamp are the same measurement
 
 
-def setup_distance_filter(initial_dist):
-    import numpy as np
-    from bayesian_filters.kalman import KalmanFilter
-
-    # kalman filter state x is: [distance, velocity], measurements z are: [distance], all values in nm
-    f = KalmanFilter(dim_x=2, dim_z=1)
-    f.x = np.array([[initial_dist], [0.]])
-    f.H = np.array([[1., 0.]])    # H is constant, we are only getting distance measurements
-    f.R = 1.0    # noise level (was 2.0)
-    f.P *= 10.0   # noise level
-    return f
+def setup_distance_filter(initial_dist):   # all values in nm, high initial noise for quick adaption
+    return KalmanFilter1D(initial_dist, p=10.0, r=1.0)
 
 
-def setup_vertical_filter(initial_alt):
-    import numpy as np
-    from bayesian_filters.kalman import KalmanFilter
-
-    # kalman filter state x is: [altitude, vertical_velocity], measurements z are: [altitude], all values in ft
-    f = KalmanFilter(dim_x=2, dim_z=1)
-    f.x = np.array([[initial_alt], [0.]])
-    f.H = np.array([[1., 0.]])    # H is altitude
-    f.R = 50.0   # altitude measurement noise (ft) is minimal, we assume 50 ft here
-    f.P *= 100.0  # noise level if aircraft is first detected is high, quick adaption
-    return f
+def setup_vertical_filter(initial_alt):    # all values in ft
+    return KalmanFilter1D(initial_alt, p=100.0, r=50.0)
 
 
-def update_traffic_adaptive(ac):
-    import numpy as np
+def update_vertical_filter(ac):
+    # last_alt_timestamp is the time of the altitude measurement. It is calculated from the age in each message, so it
+    # differs by some milliseconds, even if there was no new altitude
+    alt_time = ac['last_alt_timestamp']
+    dt = alt_time - ac.get('last_used_alt_time', alt_time)
+    if 'kf_v' not in ac or not -1.0 < dt < FILTER_MAX_GAP:    # first altitude, long gap or system time was changed
+        ac['kf_v'] = setup_vertical_filter(ac['alt'])
+        ac['last_used_alt_time'] = alt_time
+    elif dt >= MIN_ALT_INTERVAL:
+        rlog.log(AIRCRAFT_DEBUG, f"Mode-S: dt vertical {dt}")
+        ac['kf_v'].step(ac['alt'], dt, q=10.0)
+        ac['last_used_alt_time'] = alt_time
+    return ac['kf_v'].rate * 60.0    # ft/s -> fpm
 
-    # used for mode-s only targets, returns distance, velocity, vertical velocity  by using kalman filters for distance and altitude
-    # first horizontal distance estimation
-    now = time.time()
-    last_time = ac.get("last_contact_timestamp", now - 0.5)  # fallback if no last contact timestamp available
-    if 'kf' not in ac:   # filter not initialized
-        ac['kf'] = setup_distance_filter(ac['gps_distance'])
-    dt = max(0.001, now - last_time)  # do not get dt = 0
+
+def update_distance_filter(ac):
+    # The filter needs the time since its own last step. Do not use last_contact_timestamp here: it is already set to the
+    # current message by the caller, so the difference to now would only be the age of the message.
+    now = time.monotonic()    # not affected by setting the system time from GPS
+    measured = ac['gps_distance']
+    dt = max(0.001, now - ac.get('kf_time', now))  # do not get dt = 0
+    if 'kf' not in ac or dt > FILTER_MAX_GAP:
+        ac['kf'] = setup_distance_filter(measured)
+        ac['kf_time'] = now
+        ac['kf_q'] = 1.0
+        ac['outlier_count'] = 0
+        return measured, 0.0
+    kf = ac['kf']
     rlog.log(AIRCRAFT_DEBUG, f"dt horizontal {dt}")
 
-    # Implement gating for SDR bursts or
-    # 1. prediction: where do we expect the aircraft
-    ac['kf'].F[0, 1] = dt
-    ac['kf'].predict()
-
-    # 2. calc residual (Difference:  meaurement - prediction)
-    prediction = ac['kf'].x[0][0]
-    residual = abs(ac['gps_distance']- prediction)
-
-    # 3. Gating: is the measure realistic? Assumption: aircraft max 600kts = 0.16 NM/s
+    # Gating for SDR bursts: is the measurement realistic? Assumption: aircraft max 600kts = 0.16 NM/s
+    expected = kf.expected(dt)
+    residual = abs(measured - expected)
     max_possible_change = 0.2 * dt + 0.5  # 0.5 NM buffer
-
     if residual >= max_possible_change:
         rlog.log(AIRCRAFT_DEBUG, f"Residual change to high, ignoring. Residual {residual:.2f}NM max_change {max_possible_change:.2f}NM")
         # value is not realistic, but count it
-        ac['outlier_count'] = ac.get('outlier_count', 0) + 1
-
-        # more than 10 outliers, reset filter
-        if ac['outlier_count'] > 10:
+        ac['outlier_count'] += 1
+        if ac['outlier_count'] > 10:   # more than 10 outliers, reset filter
             rlog.log(AIRCRAFT_DEBUG, f"Mode-S: Resetting filter after {ac['outlier_count']} outliers")
-            ac['kf'].x[0][0] = ac['gps_distance']
-            ac['outlier_count'] = 0
-        # Ensure vertical filter exists for the early outlier return path.
-        if 'kf_v' not in ac:
-            ac['kf_v'] = setup_vertical_filter(ac['alt'])
-            ac['last_used_alt_time'] = ac.get('last_alt_timestamp', now)
-        return ac['kf'].x[0][0], ac['kf'].x[1][0], ac['kf_v'].x[1][0] * 60.0    # leave it as it was
+            del ac['kf']
+            return update_distance_filter(ac)
+        # The filter and its time are not changed, so the next step covers the complete time since the last valid value
+        return max(0.0, expected), kf.rate
 
     # value is plausible
-    ac['kf'].update(ac['gps_distance'])
-    ac['last_contact_timestamp'] = now
+    kf.step(measured, dt, ac['kf_q'])
+    ac['kf_time'] = now
     ac['outlier_count'] = 0
 
-    # Check for potential sign change in velocity to adapt q_var
-    # if measurement suggests a different direction than current estimate, increase q_var
-    q_var = 1.0
-    current_v = ac['kf'].x[1][0]
-    innovation = ac['gps_distance'] - ac['kf'].x[0][0]
-    if (current_v < -0.1 and innovation > 0.2) or (current_v > 0.1 and innovation < -0.2):
-        q_var = 5.0  # boost adaptation for sign change
-        rlog.log(AIRCRAFT_DEBUG, "Mode-S: Velocity sign change detected, boosting q_var")
+    # Check for potential sign change in velocity: if the measurement suggests a different direction than the current
+    # estimate, increase the process noise of the next step
+    innovation = measured - kf.value
+    if (kf.rate < -0.1 and innovation > 0.2) or (kf.rate > 0.1 and innovation < -0.2):
+        ac['kf_q'] = 5.0  # boost adaptation for sign change
+        rlog.log(AIRCRAFT_DEBUG, "Mode-S: Velocity sign change detected, boosting process noise")
+    else:
+        ac['kf_q'] = 1.0
+    rlog.log(AIRCRAFT_DEBUG, f"Mode-S: horizontal kalman filter: dist {kf.value} hor-velocity {kf.rate}")
+    return kf.value, kf.rate
 
-    # update dynamic matrix F mit real dt
-    ac['kf'].F = np.array([[1., dt], [0., 1.]])  # new_dist = old_dist + velocity * dt
-    # update noiselevel Q according to dt, increase noise with dt
-    ac['kf'].Q = np.array([[(dt ** 4) / 4, (dt ** 3) / 2], [(dt ** 3) / 2, (dt ** 2)]]) * q_var
-    rlog.log(AIRCRAFT_DEBUG, f"Mode-S: horizontal kalman filter: dist {ac['kf'].x[0][0]} hor-velocity {ac['kf'].x[1][0]}")
-    # Update vertical filter
-    if 'kf_v' not in ac:
-        ac['kf_v'] = setup_vertical_filter(ac['alt'])
-        ac['last_used_alt_time'] = ac['last_alt_timestamp']
-    # do not update kalman filter if no new altitude is available
-    if ac['last_used_alt_time'] == ac['last_alt_timestamp']:
-        return ac['kf'].x[0][0], ac['kf'].x[1][0], ac['kf_v'].x[1][0] * 60.0  # dist, velocity, vertical velocity
-    # new altitude is available
-    dt_v = max(0.001, ac['last_alt_timestamp'] - ac.get('last_used_alt_time', now - 0.5))
-    rlog.log(AIRCRAFT_DEBUG, f"Mode-S: dt vertical {dt_v}")
-    ac['kf_v'].F = np.array([[1., dt_v], [0., 1.]])
-    q_var_v = 10.0  # vertical noise variance
-    # update noiselevel Q according to dt, increase noise with dt
-    ac['kf_v'].Q = np.array([[(dt_v ** 4) / 4, (dt_v ** 3) / 2], [(dt_v ** 3) / 2, (dt_v ** 2)]]) * q_var_v
-    ac['kf_v'].predict()
-    ac['kf_v'].update(ac['alt'])
-    ac['last_used_alt_time'] = ac['last_alt_timestamp']
 
-    # kf_v.x[1][0] is vertical velocity (ft/s), convert to fpm
-    v_fpm = ac['kf_v'].x[1][0] * 60.0
+def update_traffic_adaptive(ac):
+    # used for mode-s only targets, returns distance (nm), velocity (nm/s), vertical velocity (fpm)
+    # by using kalman filters for distance and altitude
+    dist, velocity = update_distance_filter(ac)
+    return dist, velocity, update_vertical_filter(ac)
 
-    # distance, velocity, vertical velocity
-    return ac['kf'].x[0][0], ac['kf'].x[1][0], v_fpm
+
+class ClimbRate:
+    # Own climb rate, derived from the altitude. Used if there is no sensor that measures the vertical speed.
+    INTERVAL = 1.0    # seconds between the used altitudes, GPS altitudes are not updated faster
+    MAX_CHANGE = 200  # ft per second, more is a jump, e.g. another source of the altitude
+
+    def __init__(self):
+        self.kf = None
+        self.last_time = 0.0
+
+    def reset(self):
+        self.kf = None
+
+    def update(self, altitude, now):    # now in seconds, returns climb rate in fpm
+        dt = now - self.last_time
+        if self.kf is None or dt > FILTER_MAX_GAP or \
+                abs(altitude - self.kf.expected(dt)) > self.MAX_CHANGE * max(dt, self.INTERVAL):
+            self.kf = KalmanFilter1D(altitude, p=100.0, r=100.0)
+            self.last_time = now
+        elif dt >= self.INTERVAL:
+            self.kf.step(altitude, dt, q=1.0)
+            self.last_time = now
+        return self.kf.rate * 60.0
+
+
+def own_climb_rate(situation):   # fpm, 'climb_rate' is also available without a baro sensor
+    return situation.get('climb_rate', situation['vertical_speed'])
 
 
 def calc_modes_tcas_state(ac, situation):
@@ -394,7 +408,7 @@ def calc_modes_tcas_state(ac, situation):
         return 'unclear'
 
     tau_h = -dist / v_close if v_close < -1e-6 else float('inf')
-    tau_v = vertical_tau(situation['own_altitude'], situation['vertical_speed'], ac['alt'], v_fpm)
+    tau_v = vertical_tau(situation['own_altitude'], own_climb_rate(situation), ac['alt'], v_fpm)
     h_diff = ac['hdiff'] * 100.0
     rlog.log(AIRCRAFT_DEBUG, f"MODES: dist {float(dist):.2f}nm, v_close {float(v_close):.2f}nm/s, tau_h {float(tau_h):.1f}s, tau_v {float(tau_v):.1f}s, vspeed {float(v_fpm):.0f}fpm, h_diff {float(h_diff):.0f}ft")
     return assess_threat_modes(tau_h, tau_v, h_diff, dist)

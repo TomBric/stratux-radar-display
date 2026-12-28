@@ -119,7 +119,7 @@ situation_msg = {
     'GPSLastGPSTimeStratuxTime': time.strftime("%Y-%m-%dT%H:%M:%SZ"),
     'GPSTime': time.strftime("%Y-%m-%dT%H:%M:%SZ"),
     'GPSAltitudeMSL': 0,   # in feet
-    'BaroSourceType': 1,
+    'BaroSourceType': 0,    # no baro until a POGNB sentence is received
     'AHRSPitch': 0,
     'AHRSRoll': 0,
     'AHRSGyroHeading': 0,
@@ -435,7 +435,7 @@ def parse_GNRMC(fields):
 def parse_POGNB(fields):
     # Parse POGNB NMEA sentence and update situation_msg
     # Format: $POGNB,battery_voltage, temperature, pressure/pascals, sensor_noise, pressure alt/m, gps_alt/m, vertical_velocity/m/s
-    if len(fields) < 7:
+    if len(fields) < 8:
         rlog.debug(f"NMEA: Incomplete POGNB sentence: {fields}")
         return False
     try:
