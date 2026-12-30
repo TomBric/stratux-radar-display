@@ -91,6 +91,8 @@ SPEED_VALID_DELTA = RADAR_CUTOFF   # time a received speed is assumed valid, e.g
 # e.g. older FUNKE transponders do not send airborne velocity messages, so no speed is available, they only send position and altitude
 
 
+FALLBACK_ALT_LIMIT = 1000  # ft, advanced collision detection: max altitude difference of aircraft without speed
+
 UI_REACTION_TIME = 0.1
 MINIMAL_WAIT_TIME = 0.01  # give other coroutines some time to do their jobs
 BLUEZ_CHECK_TIME = 3.0
@@ -444,14 +446,22 @@ def advanced_collision_detection(ac, traffic, mode_s=False):
     old_prio = 0
     if 'prio' in ac:
         old_prio = ac['prio']
-    if mode_s:
+    if not ac['alt_valid']:
+        tcas_state = 'unclear'
+    elif mode_s:
         tcas_state = collisiondetect.calc_modes_tcas_state(ac, situation)
+    elif not ac['speed_valid'] and situation['gps_speed'] > 0:
+        # Stratux sends speed 0 and track 0 if they are unknown, so the closest approach can not be calculated
+        simple_collision_detection(ac, traffic, mode_s, min(situation['RadarLimits'], FALLBACK_ALT_LIMIT))
+        return
     else:
+        if not traffic['Speed_valid']:   # message without speed, use the last valid one
+            traffic = dict(traffic, Speed=ac['nspeed'], Track=ac['track'], Vvel=ac['vspeed'])
         tcas_state = collisiondetect.calc_tcas_state(traffic, situation, ac['gps_distance'])
     rlog.log(AIRCRAFT_DEBUG, f"TCAS state classified as: {tcas_state}")
     ac['prio'] = collisiondetect.tcas_to_prio(tcas_state)
     audio_output(ac, mode_s)
-    if old_prio in [1, 2] and not ac['prio'] in [1, 2]:  # there was a RA or TA on this aircraft, now it's clear
+    if old_prio in [1, 2] and ac['prio'] in [3, 4]:  # there was a RA or TA on this aircraft, now it's clear (0: unclear)
         # check if there is still another RA situation
         if check_clear_of_traffic():
             rlog.log(COLLISION_DEBUG, f"Clear of conflict: {ac.get('tail','unknown')} oldprio {old_prio} newprio {ac['prio']} ")
@@ -459,11 +469,16 @@ def advanced_collision_detection(ac, traffic, mode_s=False):
             radarbluez.priority_speak("Clear of conflict", 130)
 
 
-def simple_collision_detection(ac, traffic, mode_s=False):
+def simple_collision_detection(ac, traffic, mode_s=False, alt_limit=None):
     # only check if an aircraft is inside a cylinder denoted by the radar range and radar limits
     # if yes, set prio to 2 (TA), else 4 (no collision)
     # Within the inner circle (RadarRange/2) and RadarLimits/100, alarm traffic with the TA logic
-    if ac['gps_distance'] <= situation['RadarRange']/2 and abs(ac['hdiff']) <= round(situation['RadarLimits'] / 100):
+    # alt_limit (ft) replaces RadarLimits, if set
+    if alt_limit is None:
+        alt_limit = situation['RadarLimits']
+    if not ac['alt_valid'] or (mode_s and ac['gps_distance'] == 0):   # altitude or estimated distance unknown
+        ac['prio'] = 0
+    elif ac['gps_distance'] <= situation['RadarRange']/2 and abs(ac['hdiff']) <= round(alt_limit / 100):
         ac['prio'] = 2
     else:
         ac['prio'] = 4
@@ -553,10 +568,13 @@ def new_traffic(json_str):
         ac['hdiff'] = round((traffic['Alt'] - situation['own_altitude']) / 100)
         ac['alt'] = traffic['Alt']
         ac['last_alt_timestamp'] = now - traffic['AgeLastAlt']
+        # Stratux sends altitude 0 until an altitude is received
+        ac['alt_valid'] = traffic['Alt'] != 0 and traffic['AgeLastAlt'] <= RADAR_CUTOFF
         if traffic['Speed_valid']:    # Airborne velocity message is valid, update speed, track and vertical speed
             ac['nspeed'] = traffic.get('Speed', 0)
             ac['vspeed'] = traffic.get('Vvel', 0)
-            ac['direction'] = traffic.get('Track', 0) - situation['course']
+            ac['track'] = traffic.get('Track', 0)
+            ac['direction'] = ac['track'] - situation['course']
             # Vvel and track should only be set if Speed_valid is true
             ac['last_speed_timestamp'] = now
             ac['speed_valid'] = True
@@ -573,7 +591,8 @@ def new_traffic(json_str):
         if traffic.get('Last_source') == SOURCE_1090:
             distcirc = traffic.get('DistanceEstimated', 0) / 1852.0
             ac['gps_distance'] = distcirc     # estimated, but used for audio output and for sorting the display
-            ac['circradius'] = round(max_pixel / 2 * distcirc / situation['RadarRange'])
+            if distcirc > 0:    # 0: not known yet
+                ac['circradius'] = round(max_pixel / 2 * distcirc / situation['RadarRange'])
 
         if traffic['Position_valid'] and situation['gps_active']:
             # adsb or ogn traffic and stratux has valid gps signal
