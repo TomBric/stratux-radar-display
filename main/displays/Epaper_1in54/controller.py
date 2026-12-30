@@ -31,7 +31,7 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE
 
-from . import epd1in54_V2
+from . import epaper1in54
 from .. import dcommon
 from PIL import Image, ImageDraw
 import math
@@ -111,13 +111,10 @@ class Epaper1in54(dcommon.GenericDisplay):
             self.AHRS_MARKS_COLOR = "black"
 
     def init(self, fullcircle=False, dark_mode=False):
-        self.device = epd1in54_V2.EPD(reset16=getattr(self, 'reset16', False))
-        self.device.init(0)
-        self.device.Clear(0xFF)  # necessary to overwrite everything
+        self.device = epaper1in54.EPD(reset16=getattr(self, 'reset16', False))
+        self.device.init()   # clears the panel and switches to partial updates
         self.image = Image.new('1', (self.device.height, self.device.width), 0xFF)
         self.draw = ImageDraw.Draw(self.image)
-        self.device.init(1)
-        self.device.Clear(0xFF)
         # Initialize dark mode
         self.dark_mode = dark_mode
         self.set_dark_mode(dark_mode)
@@ -133,7 +130,8 @@ class Epaper1in54(dcommon.GenericDisplay):
         # measure time for refresh
         start = time.time()
         # do sync version of display to measure time
-        self.device.displayPart_mod(self.device.getbuffer_optimized(self.image))
+        self.device.display_part(self.device.getbuffer(self.image))
+        self.device.wait_until_idle()
         end = time.time()
         self.display_refresh = end - start
         # compass preparation
@@ -147,10 +145,10 @@ class Epaper1in54(dcommon.GenericDisplay):
         return self.max_pixel, self.zerox, self.zeroy, self.display_refresh
 
     def display(self):
-        self.device.async_displayPart(self.device.getbuffer_optimized(self.image))
+        self.device.display_part(self.device.getbuffer(self.image))
 
     def is_busy(self):
-        return self.device.async_is_busy()
+        return self.device.busy()
 
     @staticmethod
     def next_arcposition(old_arcposition, exclude_from=0, exclude_to=0):
@@ -158,13 +156,11 @@ class Epaper1in54(dcommon.GenericDisplay):
             exclude_from=Epaper1in54().ARCPOSITION_EXCLUDE_FROM, exclude_to=Epaper1in54().ARCPOSITION_EXCLUDE_TO)
 
     def cleanup(self):
-        self.device.init(0)
-        self.device.Clear(0xFF)
-        self.device.sleep_nowait()
+        self.device.init()
+        self.device.sleep()
 
     def refresh(self):
-        self.device.Clear(0xFF)  # necessary to overwrite everything
-        self.device.init(1)
+        self.device.init()   # clears the panel completely, removes ghost images
 
     def startup(self, version, target_ip):   # draws startup screen, no waiting (done in radar.py)
         logopath = str(Path(__file__).resolve().parent.joinpath('stratux-logo-150x150.bmp'))

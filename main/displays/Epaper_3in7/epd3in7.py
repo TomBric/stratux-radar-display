@@ -43,6 +43,7 @@ GRAY4  = 0x00 #balck
 class EPD:
     def __init__(self, reset16=False):
         self.reset_pin = 23 if reset16 else epdconfig.RST_PIN
+        epdconfig.set_reset_pin(self.reset_pin)
         self.dc_pin = epdconfig.DC_PIN
         self.busy_pin = epdconfig.BUSY_PIN
         self.cs_pin = epdconfig.CS_PIN

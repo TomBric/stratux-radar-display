@@ -39,8 +39,7 @@ logger = logging.getLogger(__name__)
 
 class RaspberryPi:
     # Pin definition
-    RST_PIN = 17
-    # RST_PIN         = 23  # for cable mounted in stratux on different GPIO
+    RST_PIN = 17   # default, GPIO 23 is used with option --reset16, see set_reset_pin()
     DC_PIN = 25
     CS_PIN = 8
     BUSY_PIN = 24
@@ -53,11 +52,21 @@ class RaspberryPi:
         import gpiozero
 
         self.SPI = spidev.SpiDev()
-        self.GPIO_RST_PIN = gpiozero.LED(self.RST_PIN)
+        self.GPIO_RST_PIN = None   # opened in set_reset_pin(), so that an unused reset pin stays free
         self.GPIO_DC_PIN = gpiozero.LED(self.DC_PIN)
         # self.GPIO_CS_PIN     = gpiozero.LED(self.CS_PIN)
         self.GPIO_PWR_PIN = gpiozero.LED(self.PWR_PIN)
         self.GPIO_BUSY_PIN = gpiozero.Button(self.BUSY_PIN, pull_up=False)
+
+    def set_reset_pin(self, pin):   # must be called before the first reset
+        import gpiozero
+
+        if self.GPIO_RST_PIN is not None:
+            if pin == self.RST_PIN:
+                return
+            self.GPIO_RST_PIN.close()
+        self.RST_PIN = pin
+        self.GPIO_RST_PIN = gpiozero.LED(pin)
 
     def digital_write(self, pin, value):
         if pin == self.RST_PIN:
